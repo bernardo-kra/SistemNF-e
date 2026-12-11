@@ -11,6 +11,7 @@ export type ApiConfig = {
   tenantDatabaseUrls: Record<string, string>;
   a1KeyringFile?: string;
   fiscalSimulatorEnabled?: boolean;
+  google?: { clientId: string; clientSecret: string };
 };
 
 export function readConfig(env: NodeJS.ProcessEnv): ApiConfig {
@@ -63,9 +64,12 @@ export function readConfig(env: NodeJS.ProcessEnv): ApiConfig {
   const a1KeyringFile = env.NFS_E_A1_KEYRING_FILE;
   const simulator = env.FISCAL_SIMULATOR_ENABLED;
   if (simulator !== undefined && !["true", "false"].includes(simulator)) throw new Error("Configuração do simulador fiscal inválida.");
+  const googleId = env.GOOGLE_CLIENT_ID?.trim(), googleSecret = env.GOOGLE_CLIENT_SECRET?.trim();
+  if (Boolean(googleId) !== Boolean(googleSecret)) throw new Error("Configure GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET juntos.");
   if (a1KeyringFile !== undefined && (!a1KeyringFile || !isAbsolute(a1KeyringFile))) throw new Error("Caminho protegido do A1 inválido.");
   return { nodeEnv: nodeEnv as ApiConfig["nodeEnv"], host, port, baseUrl: origin("API_BASE_URL"),
     frontendOrigin: origin("FRONTEND_ORIGIN"), authSecret, controlDatabaseUrl, tenantDatabaseUrls,
     ...(a1KeyringFile === undefined ? {} : { a1KeyringFile }),
-    ...(simulator === undefined ? {} : { fiscalSimulatorEnabled: simulator === "true" }) };
+    ...(simulator === undefined ? {} : { fiscalSimulatorEnabled: simulator === "true" }),
+    ...(googleId && googleSecret ? { google: { clientId: googleId, clientSecret: googleSecret } } : {}) };
 }

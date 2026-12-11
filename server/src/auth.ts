@@ -9,6 +9,12 @@ export function createAuth(pool: Pool, config: ApiConfig, provisioning = false, 
     trustedOrigins: [config.frontendOrigin],
     emailAndPassword: { enabled: true, disableSignUp: !provisioning, autoSignIn: false, minPasswordLength: 12 },
     session: { cookieCache: { enabled: false } },
+    // Google só entra em contas já existentes e vinculadas explicitamente pelo próprio usuário logado.
+    // Nunca cria conta nem vincula por coincidência de e-mail.
+    ...(config.google ? {
+      socialProviders: { google: { clientId: config.google.clientId, clientSecret: config.google.clientSecret, disableSignUp: true, disableImplicitSignUp: true, prompt: "select_account" as const } },
+      account: { accountLinking: { enabled: true, disableImplicitLinking: true, allowDifferentEmails: true, updateUserInfoOnLink: false } },
+    } : {}),
     advanced: { useSecureCookies: secure, defaultCookieAttributes: { httpOnly: true, sameSite: "lax", secure } },
     ...(provisioningKey ? { databaseHooks: { user: { create: { before: async () => ({ data: { provisioningKey } }) } } } } : {}),
     // The HTTP adapter enforces limits using the connection IP, never a client-supplied proxy header.
