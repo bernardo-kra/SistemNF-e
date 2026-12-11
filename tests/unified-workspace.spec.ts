@@ -31,6 +31,9 @@ async function api(page: Page, options: { signed?: boolean; rights?: string[]; m
     } else if (path.endsWith("/sign-in/email")) {
       state.mutations.push({ path, method: request.method(), body: request.postDataJSON() });
       state.signed = true; state.expired = false; body = { user };
+    } else if (path === "/api/v1/auth/providers") {
+      // Configuração pública dos meios de login (sem dados da empresa); não conta como leitura de dados.
+      body = { google: false };
     } else if (path.endsWith("/sign-out")) {
       state.mutations.push({ path, method: request.method(), body: request.postDataJSON() });
       if (state.logoutFailure) status = 503;
