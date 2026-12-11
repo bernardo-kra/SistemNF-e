@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import Fastify, { LogController, type FastifyInstance, type FastifyRequest, type FastifyServerOptions } from "fastify";
+import Fastify, { LogController, type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import cors from "@fastify/cors";
 import { Pool } from "pg";
 import type { ApiConfig } from "./config.js";
@@ -234,6 +234,72 @@ export async function buildApp(options: BuildOptions): Promise<FastifyInstance> 
     const cookies = result.headers.getSetCookie();
     if (cookies.length) reply.header("set-cookie", cookies);
     return { success: true };
+  });
+
+  // Login com Google: somente para contas existentes que o próprio usuário vinculou em Configurações.
+  // As credenciais OAuth vêm apenas das variáveis de ambiente do servidor, nunca do código.
+  app.get("/api/v1/auth/providers", async () => ({ google: Boolean(config.google) }));
+
+  async function startGoogle(request: FastifyRequest, reply: FastifyReply, path: "/api/auth/sign-in/social" | "/api/auth/link-social", target: { callbackURL: string; errorCallbackURL: string }) {
+    if (!config.google) throw notFound();
+    if (request.body !== undefined) allowedKeys(inputRecord(request.body), []);
+    const auth = await getAuth();
+    const headers = libraryHeaders(request); headers.set("content-type", "application/json");
+    let result: Response;
+    try { result = await auth.handler(new Request(new URL(path, config.baseUrl), { method: "POST", headers,
+      body: JSON.stringify({ provider: "google", disableRedirect: true, ...target }) })); }
+    catch { throw unavailable(); }
+    if (result.status >= 500) throw unavailable();
+    if (result.status === 401) throw unauthenticated();
+    if (result.status !== 200) throw invalidInput();
+    const output = await result.json() as { url?: unknown };
+    if (typeof output.url !== "string" || !output.url.startsWith("https://accounts.google.com/")) throw unavailable();
+    const cookies = result.headers.getSetCookie();
+    if (cookies.length) reply.header("set-cookie", cookies);
+    return { url: output.url };
+  }
+
+  app.post("/api/auth/sign-in/google", async (request, reply) => {
+    checkLoginRate(request);
+    return startGoogle(request, reply, "/api/auth/sign-in/social", { callbackURL: `${config.frontendOrigin}/`, errorCallbackURL: `${config.frontendOrigin}/entrar/?google=recusado` });
+  });
+
+  app.post("/api/auth/link-google", async (request, reply) => {
+    await authenticatedUser(request);
+    return startGoogle(request, reply, "/api/auth/link-social", { callbackURL: `${config.frontendOrigin}/configuracoes/?google=vinculado`, errorCallbackURL: `${config.frontendOrigin}/configuracoes/?google=erro` });
+  });
+
+  app.get("/api/auth/callback/google", async (request, reply) => {
+    if (!config.google) throw notFound();
+    const auth = await getAuth();
+    const url = new URL("/api/auth/callback/google", config.baseUrl);
+    const query = inputRecord(request.query);
+    for (const [key, value] of Object.entries(query)) if (typeof value === "string" && value.length <= 4096) url.searchParams.set(key, value);
+    let result: Response;
+    try { result = await auth.handler(new Request(url, { method: "GET", headers: libraryHeaders(request) })); }
+    catch { throw unavailable(); }
+    const cookies = result.headers.getSetCookie();
+    if (cookies.length) reply.header("set-cookie", cookies);
+    const location = result.headers.get("location");
+    let safe = `${config.frontendOrigin}/entrar/?google=recusado`;
+    if (location) {
+      try {
+        const next = new URL(location, config.frontendOrigin);
+        if (next.origin === config.frontendOrigin) safe = next.toString();
+      } catch { /* destino inválido cai na página de login */ }
+    }
+    return reply.redirect(safe, 302);
+  });
+
+  app.get("/api/v1/me/google", async (request) => {
+    allowedKeys(inputRecord(request.query), []);
+    await authenticatedUser(request);
+    if (!config.google) return { available: false, linked: false };
+    const auth = await getAuth();
+    try {
+      const accounts = await auth.api.listUserAccounts({ headers: libraryHeaders(request) });
+      return { available: true, linked: accounts.some((account) => account.providerId === "google") };
+    } catch { throw unavailable(); }
   });
 
   app.get("/api/v1/me", async (request) => {
