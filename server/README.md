@@ -1,5 +1,21 @@
 # Sistem API
 
+## Entrar com Google — 11/12/2026
+
+Opcional e desligado por padrão. Liga somente quando o servidor recebe `GOOGLE_CLIENT_ID` e `GOOGLE_CLIENT_SECRET` (os dois juntos) nas variáveis de ambiente, por exemplo no Render. Esses valores nunca vão para o código ou para o Git.
+
+Regras de segurança: o Google **não cria conta** e **não vincula por coincidência de e-mail**. Ele só entra em uma conta já existente cujo dono, logado com e-mail e senha, escolheu **Configurações → Conta Google → Vincular conta Google**. A conta Google entra com as mesmas permissões desse usuário (inclusive administrador central, se for o caso). Uma conta Google já vinculada a outro usuário é recusada. O administrador central continua sendo um único registro no banco (`platform_administrator`), concedido por ferramenta administrativa, e não aparece no código.
+
+Rotas: `GET /api/v1/auth/providers` (`{google}`), `POST /api/auth/sign-in/google` e `POST /api/auth/link-google` (retornam `{url}` do Google), `GET /api/auth/callback/google` (só redireciona para a própria origem) e `GET /api/v1/me/google` (`{available,linked}`).
+
+Preparação no Google Cloud Console → APIs e serviços → Credenciais → Criar ID do cliente OAuth (aplicativo da Web):
+
+- Origem JavaScript autorizada: `https://sistemnf-e.onrender.com`
+- URI de redirecionamento autorizado: `https://sistemnf-e.onrender.com/api/auth/callback/google` (em dev de duas portas, `http://127.0.0.1:4000/api/auth/callback/google`)
+- Tela de consentimento: tipo Externo; em modo de teste, somente os usuários de teste cadastrados conseguem passar pelo Google.
+
+Testes: `test/google-login.test.ts` (token do Google simulado) e `tests/google-login.spec.ts`.
+
 ## Troca da própria senha — 11/12/2026
 
 `POST /api/auth/change-password` com `{currentPassword,newPassword}` exige sessão válida e a origem configurada. O Better Auth confere a senha atual e grava somente o hash (scrypt) da nova; nenhuma senha vai para log, auditoria ou resposta. Nova senha entre 12 e 128 caracteres e diferente da atual (`WEAK_PASSWORD`/`SAME_PASSWORD`); senha atual incorreta retorna `INVALID_CURRENT_PASSWORD`. O limite de tentativas por IP do login também se aplica. As demais sessões da conta são revogadas e a sessão atual recebe novo cookie. Na interface, fica em **Configurações → Minha senha**. Recuperação por e-mail ("esqueci a senha") continua pendente (RF-031). Testes: `test/change-password.test.ts` e `tests/change-password.spec.ts`.
