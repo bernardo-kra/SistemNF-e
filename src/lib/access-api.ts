@@ -10,7 +10,7 @@ export type AccessPage<T> = { tenantId: string; items: T[]; total: number; limit
 
 export class AccessError extends Error {
   constructor(readonly status: number, readonly code = "") {
-    super(status === 401 ? "Entre novamente para continuar." : status === 403 ? "Você não tem permissão para realizar esta ação." : code === "LAST_OWNER" ? "Mantenha pelo menos um gestor ativo na empresa." : status === 409 ? "O registro foi alterado ou a tentativa conflita com outro cadastro. Recarregue os dados antes de alterar a solicitação." : status === 400 ? "Confira os campos e as permissões informadas." : status === 429 ? "Aguarde um minuto antes de tentar entrar novamente." : "Não foi possível conectar ao serviço. Tente novamente.");
+    super(code === "INVALID_CURRENT_PASSWORD" ? "A senha atual não confere." : code === "WEAK_PASSWORD" ? "A nova senha precisa ter entre 12 e 128 caracteres." : code === "SAME_PASSWORD" ? "A nova senha precisa ser diferente da atual." : status === 401 ? "Entre novamente para continuar." : status === 403 ? "Você não tem permissão para realizar esta ação." : code === "LAST_OWNER" ? "Mantenha pelo menos um gestor ativo na empresa." : status === 409 ? "O registro foi alterado ou a tentativa conflita com outro cadastro. Recarregue os dados antes de alterar a solicitação." : status === 400 ? "Confira os campos e as permissões informadas." : status === 429 ? "Aguarde um minuto antes de tentar entrar novamente." : "Não foi possível conectar ao serviço. Tente novamente.");
   }
 }
 
@@ -33,7 +33,7 @@ export async function accessRequest<T>(path: string, options: { method?: "GET" |
   }
   if (!response.ok) {
     let code = "";
-    try { const body = await response.json(); if (["LAST_OWNER", "VERSION_CONFLICT", "A1_PROFILE_CONFLICT"].includes(body?.error?.code)) code = body.error.code; } catch { /* Only controlled public error codes are displayed. */ }
+    try { const body = await response.json(); if (["LAST_OWNER", "VERSION_CONFLICT", "A1_PROFILE_CONFLICT", "INVALID_CURRENT_PASSWORD", "WEAK_PASSWORD", "SAME_PASSWORD"].includes(body?.error?.code)) code = body.error.code; } catch { /* Only controlled public error codes are displayed. */ }
     throw new AccessError(response.status, code);
   }
   try { return await response.json() as T; } catch { throw new AccessError(503); }

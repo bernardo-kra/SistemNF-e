@@ -1,5 +1,9 @@
 # Sistem API
 
+## Troca da própria senha — 11/12/2026
+
+`POST /api/auth/change-password` com `{currentPassword,newPassword}` exige sessão válida e a origem configurada. O Better Auth confere a senha atual e grava somente o hash (scrypt) da nova; nenhuma senha vai para log, auditoria ou resposta. Nova senha entre 12 e 128 caracteres e diferente da atual (`WEAK_PASSWORD`/`SAME_PASSWORD`); senha atual incorreta retorna `INVALID_CURRENT_PASSWORD`. O limite de tentativas por IP do login também se aplica. As demais sessões da conta são revogadas e a sessão atual recebe novo cookie. Na interface, fica em **Configurações → Minha senha**. Recuperação por e-mail ("esqueci a senha") continua pendente (RF-031). Testes: `test/change-password.test.ts` e `tests/change-password.spec.ts`.
+
 ## Versões do orçamento e autorização informada — 12/11/2026
 
 Nova OS guarda `budgetScope` reaproveitado da solicitação, `budgetRevision:1` e `budgetHistory`. Mudança efetiva de escopo/valor antes do aceite gera versão com autor/hora do servidor; notas técnicas/previsão/atribuição não alteram orçamento. Null continua pendente e zero é serviço gratuito. Limite100 preserva histórico, bloqueando só nova versão, não seu aceite.

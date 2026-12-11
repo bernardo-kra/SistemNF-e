@@ -205,6 +205,37 @@ export async function buildApp(options: BuildOptions): Promise<FastifyInstance> 
     return { success: true };
   });
 
+  // Troca da própria senha. O Better Auth confere a senha atual e grava somente o hash (scrypt);
+  // as demais sessões da conta são revogadas e a sessão atual recebe um novo cookie.
+  app.post("/api/auth/change-password", async (request, reply) => {
+    checkLoginRate(request);
+    const body = inputRecord(request.body);
+    allowedKeys(body, ["currentPassword", "newPassword"]);
+    if (typeof body.currentPassword !== "string" || !body.currentPassword || body.currentPassword.length > 1024 ||
+        typeof body.newPassword !== "string" || body.newPassword.length > 128) throw invalidInput();
+    if (body.newPassword.length < 12) throw new ApiError(400, "WEAK_PASSWORD", "A nova senha precisa ter pelo menos 12 caracteres.");
+    if (body.newPassword === body.currentPassword) throw new ApiError(400, "SAME_PASSWORD", "A nova senha precisa ser diferente da atual.");
+    await authenticatedUser(request);
+    const auth = await getAuth();
+    const headers = libraryHeaders(request); headers.set("content-type", "application/json");
+    let result: Response;
+    try { result = await auth.handler(new Request(new URL("/api/auth/change-password", config.baseUrl), {
+      method: "POST", headers, body: JSON.stringify({ currentPassword: body.currentPassword, newPassword: body.newPassword, revokeOtherSessions: true }) })); }
+    catch { throw unavailable(); }
+    if (result.status >= 500) throw unavailable();
+    if (result.status === 401) throw unauthenticated();
+    if (result.status !== 200) {
+      let code = "";
+      try { code = String(((await result.json()) as { code?: unknown }).code ?? ""); } catch { /* corpo da biblioteca não é exposto */ }
+      if (code === "INVALID_PASSWORD") throw new ApiError(400, "INVALID_CURRENT_PASSWORD", "A senha atual não confere.");
+      if (code === "PASSWORD_TOO_SHORT" || code === "PASSWORD_TOO_LONG") throw new ApiError(400, "WEAK_PASSWORD", "A nova senha precisa ter entre 12 e 128 caracteres.");
+      throw invalidInput();
+    }
+    const cookies = result.headers.getSetCookie();
+    if (cookies.length) reply.header("set-cookie", cookies);
+    return { success: true };
+  });
+
   app.get("/api/v1/me", async (request) => {
     allowedKeys(inputRecord(request.query), []);
     const user = await authenticatedUser(request);
