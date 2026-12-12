@@ -471,4 +471,32 @@ export async function migrateTenant(pool: Pool): Promise<void> {
     CREATE UNIQUE INDEX finance_movement_adjustment ON finance_movements(adjustment_id,account_id) WHERE adjustment_id IS NOT NULL;
     CREATE TRIGGER finance_adjustments_immutable BEFORE UPDATE OR DELETE ON finance_adjustments FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
   `, "tenant_016");
+  await migrate(pool, "tenant", `
+    CREATE TABLE finance_payables (
+      id uuid PRIMARY KEY,payee text NOT NULL CHECK(length(payee) BETWEEN 1 AND 160),
+      category text NOT NULL CHECK(category IN ('purchase','rent','payroll','taxes','utilities','services','marketing','fees','other')),
+      description text NOT NULL CHECK(length(description)<=300),purchase_id uuid UNIQUE,source_label text,total_cents bigint NOT NULL CHECK(total_cents>0),
+      created_at timestamptz NOT NULL,created_by text NOT NULL
+    );
+    CREATE TABLE finance_payable_installments (
+      id uuid PRIMARY KEY,payable_id uuid NOT NULL REFERENCES finance_payables(id),number integer NOT NULL CHECK(number BETWEEN 1 AND count),count integer NOT NULL CHECK(count BETWEEN 1 AND 60),
+      amount_cents bigint NOT NULL CHECK(amount_cents>0),due date NOT NULL,created_at timestamptz NOT NULL,UNIQUE(payable_id,number)
+    );
+    CREATE INDEX finance_payable_installments_due ON finance_payable_installments(due);
+    CREATE TABLE finance_payable_payments (
+      id uuid PRIMARY KEY,installment_id uuid NOT NULL REFERENCES finance_payable_installments(id),account_id uuid NOT NULL REFERENCES finance_accounts(id),
+      shift_id uuid REFERENCES finance_shifts(id),amount_cents bigint NOT NULL CHECK(amount_cents>0),reference text NOT NULL CHECK(length(reference) BETWEEN 1 AND 160),
+      at timestamptz NOT NULL,actor_id text NOT NULL
+    );
+    CREATE INDEX finance_payable_payments_installment ON finance_payable_payments(installment_id);
+    ALTER TABLE finance_movements DROP CONSTRAINT finance_movement_origin;
+    ALTER TABLE finance_movements DROP CONSTRAINT finance_movement_sign;
+    ALTER TABLE finance_movements ADD COLUMN payable_payment_id uuid UNIQUE REFERENCES finance_payable_payments(id);
+    ALTER TABLE finance_movements ADD CONSTRAINT finance_movement_origin CHECK(num_nonnulls(payment_id,card_receivable_id,reversal_of,adjustment_id,payable_payment_id)=1);
+    ALTER TABLE finance_movements ADD CONSTRAINT finance_movement_sign CHECK(amount_cents<>0 AND (reversal_of IS NULL OR amount_cents<0) AND (payable_payment_id IS NULL OR amount_cents<0)
+      AND (adjustment_id IS NOT NULL OR reversal_of IS NOT NULL OR payable_payment_id IS NOT NULL OR amount_cents>0));
+    CREATE TRIGGER finance_payables_immutable BEFORE UPDATE OR DELETE ON finance_payables FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
+    CREATE TRIGGER finance_payable_installments_immutable BEFORE UPDATE OR DELETE ON finance_payable_installments FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
+    CREATE TRIGGER finance_payable_payments_immutable BEFORE UPDATE OR DELETE ON finance_payable_payments FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
+  `, "tenant_017");
 }

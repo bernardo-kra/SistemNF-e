@@ -4,7 +4,7 @@ export type CustomerPermission = "customers.read" | "customers.create" | "custom
 export const customerPermissions: readonly CustomerPermission[] = ["customers.read", "customers.create", "customers.update", "customers.archive"];
 export const operationalPermissions = ["products.read", "products.create", "products.update", "products.archive", "products.cost.read", "stock.read", "stock.receive", "sales.read", "sales.create", "sales.deliver", "sales.discount", "orders.read", "orders.create", "orders.update", "orders.advance", "orders.deliver", "purchases.read", "purchases.import", "purchases.receive", "audit.read"] as const;
 export type OperationalPermission = typeof operationalPermissions[number];
-export const financePermissions = ["finance.read", "finance.agreements.create", "finance.receive", "finance.accounts.manage", "finance.cash.manage", "finance.reverse"] as const;
+export const financePermissions = ["finance.read", "finance.agreements.create", "finance.receive", "finance.accounts.manage", "finance.cash.manage", "finance.reverse", "finance.payables.manage"] as const;
 export const fiscalPermissions = ["fiscal.read", "fiscal.configure", "fiscal.prepare", "fiscal.certificates.manage", "fiscal.simulate"] as const;
 export type AssignablePermission = CustomerPermission | OperationalPermission | typeof financePermissions[number] | typeof fiscalPermissions[number];
 export type Permission = AssignablePermission | "team.read" | "team.manage";
@@ -19,7 +19,7 @@ export const permissionDependencies: Partial<Record<AssignablePermission, readon
   "orders.read": ["customers.read"], "orders.create": ["orders.read"], "orders.update": ["orders.read"], "orders.advance": ["orders.read"], "orders.deliver": ["orders.read"],
   "purchases.read": ["products.read", "products.cost.read"], "purchases.import": ["purchases.read"], "purchases.receive": ["purchases.read", "stock.receive"],
   "finance.agreements.create": ["finance.read", "customers.read"], "finance.receive": ["finance.read", "customers.read"],
-  "finance.accounts.manage": ["finance.read"], "finance.cash.manage": ["finance.read"], "finance.reverse": ["finance.read", "finance.receive"],
+  "finance.accounts.manage": ["finance.read"], "finance.cash.manage": ["finance.read"], "finance.reverse": ["finance.read", "finance.receive"], "finance.payables.manage": ["finance.read"],
   "fiscal.configure": ["fiscal.read"], "fiscal.prepare": ["fiscal.read", "orders.read"],
   "fiscal.certificates.manage": ["fiscal.read", "fiscal.configure"],
   "fiscal.simulate": ["fiscal.read", "orders.read"],
