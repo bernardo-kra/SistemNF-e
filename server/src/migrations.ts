@@ -405,4 +405,31 @@ export async function migrateTenant(pool: Pool): Promise<void> {
     CREATE TRIGGER nfse_dps_submission_requests_immutable BEFORE UPDATE OR DELETE ON nfse_dps_submission_requests FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
     CREATE TRIGGER nfse_dps_submission_events_immutable BEFORE UPDATE OR DELETE ON nfse_dps_submission_events FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
   `, "tenant_012");
+  await migrate(pool, "tenant", `
+    ALTER TABLE finance_payments DROP CONSTRAINT finance_payments_method_check;
+    ALTER TABLE finance_payments ADD CONSTRAINT finance_payments_method_check CHECK(method IN ('cash','pix','transfer','card'));
+    CREATE TABLE finance_card_sales (
+      id uuid PRIMARY KEY,payment_id uuid NOT NULL UNIQUE REFERENCES finance_payments(id),account_id uuid NOT NULL REFERENCES finance_accounts(id),
+      card_type text NOT NULL CHECK(card_type IN ('credit','debit')),installment_count integer NOT NULL CHECK(installment_count BETWEEN 1 AND 24),
+      amount_cents bigint NOT NULL CHECK(amount_cents>0),gross_cents bigint NOT NULL CHECK(gross_cents>=amount_cents),
+      net_cents bigint NOT NULL CHECK(net_cents>0 AND net_cents<=gross_cents),created_at timestamptz NOT NULL,created_by text NOT NULL,
+      CHECK(card_type='credit' OR installment_count=1)
+    );
+    CREATE TABLE finance_card_receivables (
+      id uuid PRIMARY KEY,card_sale_id uuid NOT NULL REFERENCES finance_card_sales(id),number integer NOT NULL,count integer NOT NULL,
+      gross_cents bigint NOT NULL CHECK(gross_cents>0),net_cents bigint NOT NULL CHECK(net_cents>0 AND net_cents<=gross_cents),due date NOT NULL,
+      UNIQUE(card_sale_id,number)
+    );
+    CREATE INDEX finance_card_receivable_due ON finance_card_receivables(due,card_sale_id,number);
+    ALTER TABLE finance_movements ALTER COLUMN payment_id DROP NOT NULL;
+    ALTER TABLE finance_movements ADD COLUMN card_receivable_id uuid UNIQUE REFERENCES finance_card_receivables(id);
+    ALTER TABLE finance_movements ADD CONSTRAINT finance_movement_origin CHECK((payment_id IS NULL)<>(card_receivable_id IS NULL));
+    CREATE TABLE finance_card_settlements (
+      receivable_id uuid PRIMARY KEY REFERENCES finance_card_receivables(id),movement_id uuid NOT NULL UNIQUE REFERENCES finance_movements(id),
+      settled_at timestamptz NOT NULL,settled_by text NOT NULL
+    );
+    CREATE TRIGGER finance_card_sales_immutable BEFORE UPDATE OR DELETE ON finance_card_sales FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
+    CREATE TRIGGER finance_card_receivables_immutable BEFORE UPDATE OR DELETE ON finance_card_receivables FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
+    CREATE TRIGGER finance_card_settlements_immutable BEFORE UPDATE OR DELETE ON finance_card_settlements FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
+  `, "tenant_013");
 }
