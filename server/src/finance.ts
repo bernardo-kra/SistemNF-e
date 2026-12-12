@@ -7,10 +7,10 @@ import type { Permission } from "./permissions.js";
 
 type Json = Record<string, any>;
 export type FinanceAccess = { tenantId: string; actorId: string; actorName?: string; tenantName?: string; pool: Pool; permissions: Permission[] };
-export type FinanceKind = "account" | "shift" | "agreement" | "payment" | "card" | "cardFee";
+export type FinanceKind = "account" | "shift" | "agreement" | "payment" | "card" | "cardFee" | "adjustment";
 export type FinanceRecord = { entity_type: FinanceKind; id: string; body: Json; version: number; created_at: Date; updated_at: Date; created_by: string; updated_by: string };
-export const financeKinds: readonly string[] = ["account", "shift", "agreement", "payment", "card", "cardFee"];
-export const financeCommands: Record<string, Permission> = { "account.create": "finance.accounts.manage", "shift.open": "finance.cash.manage", "shift.close": "finance.cash.manage", "agreement.create": "finance.agreements.create", "payment.receive": "finance.receive", "card.settle": "finance.receive", "payment.reverse": "finance.reverse", "cardFee.set": "finance.accounts.manage" };
+export const financeKinds: readonly string[] = ["account", "shift", "agreement", "payment", "card", "cardFee", "adjustment"];
+export const financeCommands: Record<string, Permission> = { "account.create": "finance.accounts.manage", "shift.open": "finance.cash.manage", "shift.close": "finance.cash.manage", "agreement.create": "finance.agreements.create", "payment.receive": "finance.receive", "card.settle": "finance.receive", "payment.reverse": "finance.reverse", "cardFee.set": "finance.accounts.manage", "cash.adjust": "finance.cash.manage", "account.transfer": "finance.accounts.manage" };
 export function financeNeed(access: FinanceAccess, permission: Permission) { if (!access.permissions.includes(permission)) throw forbidden(); }
 function integer(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): number {
   if (!Number.isSafeInteger(value) || (value as number) < min || (value as number) > max) throw invalidInput("Confira os valores informados.");
@@ -39,7 +39,7 @@ export async function financeEntity(client: PoolClient, kind: string, id: string
     const row = (await client.query(`${cardQuery} WHERE r.id=$1`, [requireUuid(id)])).rows[0]; if (!row) throw notFound();
     return record("card", { id: row.id, created_at: row.created_at, created_by: row.created_by, closed_at: row.settled_at, closed_by: row.settled_by }, cardDto(row));
   }
-  const tables: Record<string, string> = { account: "finance_accounts", shift: "finance_shifts", agreement: "finance_agreements", payment: "finance_payments", cardFee: "finance_card_fees" };
+  const tables: Record<string, string> = { account: "finance_accounts", shift: "finance_shifts", agreement: "finance_agreements", payment: "finance_payments", cardFee: "finance_card_fees", adjustment: "finance_adjustments" };
   const table = tables[kind];
   if (!table) throw notFound();
   const row = (await client.query(kind === "payment" ? `${paymentQuery} WHERE p.id=$1` : `SELECT * FROM ${table} WHERE id=$1`, [requireUuid(id)])).rows[0];
@@ -51,12 +51,13 @@ function projectFinance(kind: string, row: Json, balanceCents = 0): FinanceRecor
   if (kind === "shift") return record("shift", row, { accountId: row.account_id, status: row.status, openedBy: row.opened_by, openedAt: row.opened_at.toISOString(), openingBalanceCents: cents(row.opening_balance_cents),
     ...(row.closed_at ? { closedAt: row.closed_at.toISOString(), closedBy: row.closed_by, countedCents: cents(row.counted_cents), expectedCents: cents(row.expected_cents), differenceCents: integer(Number(row.difference_cents), -Number.MAX_SAFE_INTEGER) } : {}) }, row.version);
   if (kind === "cardFee") return record("cardFee", row, cardFeeDto(row));
+  if (kind === "adjustment") return record("adjustment", row, { kind: row.kind, accountId: row.account_id, targetAccountId: row.target_account_id, amountCents: cents(row.amount_cents), reason: row.reason, shiftId: row.shift_id, targetShiftId: row.target_shift_id, at: row.at.toISOString() });
   if (kind === "agreement") return record("agreement", row, { sourceType: row.source_type, sourceId: row.source_id, sourceLabel: row.source_label, customerId: row.customer_id, customerName: row.customer_name, principalCents: cents(row.principal_cents) });
   const reversal = row.reversal_at ? { reason: row.reversal_reason, at: row.reversal_at.toISOString(), by: row.reversal_by, shiftId: row.reversal_shift ?? null } : null;
   return record("payment", row, { reversal, customerId: row.customer_id, accountId: row.account_id, shiftId: row.shift_id, amountCents: cents(row.amount_cents), method: row.method, reference: row.reference, at: row.at.toISOString(), actorId: row.actor_id, receipt: row.receipt, allocations: row.receipt.allocations }, reversal ? 2 : 1);
 }
 async function audit(client: PoolClient, access: FinanceAccess, row: FinanceRecord, action: string, now: Date, before: Json = {}) {
-  const permitted = ["type", "status", "amountCents", "netCents", "grossCents", "principalCents", "accountId", "sourceType", "sourceId", "openingBalanceCents", "countedCents", "expectedCents", "differenceCents"];
+  const permitted = ["type", "status", "amountCents", "netCents", "grossCents", "principalCents", "accountId", "sourceType", "sourceId", "openingBalanceCents", "countedCents", "expectedCents", "differenceCents", "kind", "targetAccountId"];
   const after = Object.fromEntries(permitted.filter((key) => Object.hasOwn(row.body, key)).map((key) => [key, row.body[key]]));
   await client.query("INSERT INTO audit_events(id,tenant_id,actor_id,action,entity_type,entity_id,entity_version,at,field_names,before_values,after_values) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
     [randomUUID(), access.tenantId, access.actorId, action, row.entity_type, row.id, row.version, now, Object.keys(after), JSON.stringify(before), JSON.stringify(after)]);
@@ -213,6 +214,33 @@ export async function applyFinance(client: PoolClient, access: FinanceAccess, no
     }
     return first!;
   }
+  if (type === "cash.adjust" || type === "account.transfer") {
+    // Sangria, suprimento e transferência: dinheiro que muda de lugar sem ser receita.
+    const transfer = type === "account.transfer";
+    allowedKeys(data, transfer ? ["fromAccountId", "toAccountId", "amountCents", "reason"] : ["accountId", "kind", "amountCents", "reason"]);
+    if (!transfer && data.kind !== "withdrawal" && data.kind !== "deposit") throw invalidInput();
+    const amount = integer(data.amountCents, 1), reason = text(data.reason, 300); if (reason.length < 3) throw invalidInput("Informe o motivo.");
+    const fromId = requireUuid(transfer ? data.fromAccountId : data.accountId), toId = transfer ? requireUuid(data.toAccountId) : null;
+    if (toId === fromId) throw invalidInput("Escolha contas diferentes.");
+    const accounts = (await client.query("SELECT * FROM finance_accounts WHERE id=ANY($1::uuid[]) AND active=true", [[fromId, ...(toId ? [toId] : [])]])).rows;
+    const from = accounts.find((row) => row.id === fromId), to = toId ? accounts.find((row) => row.id === toId) : null;
+    if (!from || (toId && !to) || (!transfer && from.type !== "cash")) throw conflict();
+    const ownShift = async (account: Json) => {
+      if (account.type !== "cash") return null;
+      const shift = (await client.query("SELECT * FROM finance_shifts WHERE account_id=$1 AND status='open'", [account.id])).rows[0];
+      if (!shift || shift.opened_by !== access.actorId || financialDay(shift.opened_at) !== financialDay(now) || +shift.opened_at > +now) throw conflict();
+      return shift.id as string;
+    };
+    const shiftId = await ownShift(from), targetShiftId = to ? await ownShift(to) : null;
+    const outgoing = transfer || data.kind === "withdrawal";
+    if (outgoing && await accountBalance(client, fromId) < amount) throw conflict();
+    if (!outgoing) integer(await accountBalance(client, fromId) + amount); if (to) integer(await accountBalance(client, to.id) + amount);
+    const id = randomUUID(), kind = transfer ? "transfer" : data.kind;
+    await client.query("INSERT INTO finance_adjustments(id,kind,account_id,target_account_id,amount_cents,reason,shift_id,target_shift_id,at,actor_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [id, kind, fromId, toId, amount, reason, shiftId, targetShiftId, now, access.actorId]);
+    await client.query("INSERT INTO finance_movements(id,account_id,adjustment_id,shift_id,amount_cents,at) VALUES($1,$2,$3,$4,$5,$6)", [randomUUID(), fromId, id, shiftId, outgoing ? -amount : amount, now]);
+    if (to) await client.query("INSERT INTO finance_movements(id,account_id,adjustment_id,shift_id,amount_cents,at) VALUES($1,$2,$3,$4,$5,$6)", [randomUUID(), to.id, id, targetShiftId, amount, now]);
+    const result = await financeEntity(client, "adjustment", id); await audit(client, access, result, type, now); return result;
+  }
   if (type === "cardFee.set") {
     // Cada alteração é uma linha nova; a mais recente da mesma maquininha, modalidade e faixa vale.
     allowedKeys(data, ["machine", "type", "minInstallments", "maxInstallments", "feeBps", "firstDueDays", "active"]);
@@ -323,7 +351,7 @@ export async function readFinance(access: FinanceAccess, resource: string, raw: 
       const payments = resource === "payments", table = payments ? "finance_payments" : "finance_movements", column = payments ? "customer_id" : "account_id", value = payments ? customerId : accountId;
       const count = (await client.query(`SELECT count(*)::int AS total FROM ${table} WHERE ($1::uuid IS NULL OR ${column}=$1)`, [value])).rows[0].total;
       const rows = (await client.query(payments ? `${paymentQuery} WHERE ($1::uuid IS NULL OR p.customer_id=$1) ORDER BY p.at DESC,p.id DESC LIMIT $2 OFFSET $3` : `SELECT * FROM ${table} WHERE ($1::uuid IS NULL OR ${column}=$1) ORDER BY at DESC,id DESC LIMIT $2 OFFSET $3`, [value, page.limit, page.offset])).rows;
-      const items = rows.map((row) => payments ? dto(projectFinance("payment", row)) : { id: row.id, accountId: row.account_id, paymentId: row.payment_id, cardReceivableId: row.card_receivable_id ?? null, reversalOf: row.reversal_of ?? null, shiftId: row.shift_id, amountCents: integer(Number(row.amount_cents), -Number.MAX_SAFE_INTEGER), at: row.at.toISOString() });
+      const items = rows.map((row) => payments ? dto(projectFinance("payment", row)) : { id: row.id, accountId: row.account_id, paymentId: row.payment_id, cardReceivableId: row.card_receivable_id ?? null, reversalOf: row.reversal_of ?? null, adjustmentId: row.adjustment_id ?? null, shiftId: row.shift_id, amountCents: integer(Number(row.amount_cents), -Number.MAX_SAFE_INTEGER), at: row.at.toISOString() });
       result = { items, total: count, ...page };
     } else if (resource.startsWith("payments/")) result = { payment: dto(await financeEntity(client, "payment", resource.slice(9))) };
     else throw notFound();

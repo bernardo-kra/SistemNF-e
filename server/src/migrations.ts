@@ -456,4 +456,19 @@ export async function migrateTenant(pool: Pool): Promise<void> {
     CREATE INDEX finance_card_fee_rule ON finance_card_fees(lower(machine),card_type,min_installments,max_installments,created_at DESC);
     CREATE TRIGGER finance_card_fees_immutable BEFORE UPDATE OR DELETE ON finance_card_fees FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
   `, "tenant_015");
+  await migrate(pool, "tenant", `
+    CREATE TABLE finance_adjustments (
+      id uuid PRIMARY KEY,kind text NOT NULL CHECK(kind IN ('withdrawal','deposit','transfer')),account_id uuid NOT NULL REFERENCES finance_accounts(id),
+      target_account_id uuid REFERENCES finance_accounts(id),amount_cents bigint NOT NULL CHECK(amount_cents>0),reason text NOT NULL CHECK(length(reason) BETWEEN 3 AND 300),
+      shift_id uuid REFERENCES finance_shifts(id),target_shift_id uuid REFERENCES finance_shifts(id),at timestamptz NOT NULL,actor_id text NOT NULL,
+      CHECK((kind='transfer')=(target_account_id IS NOT NULL)),CHECK(target_account_id IS NULL OR target_account_id<>account_id)
+    );
+    ALTER TABLE finance_movements DROP CONSTRAINT finance_movement_origin;
+    ALTER TABLE finance_movements DROP CONSTRAINT finance_movement_sign;
+    ALTER TABLE finance_movements ADD COLUMN adjustment_id uuid REFERENCES finance_adjustments(id);
+    ALTER TABLE finance_movements ADD CONSTRAINT finance_movement_origin CHECK(num_nonnulls(payment_id,card_receivable_id,reversal_of,adjustment_id)=1);
+    ALTER TABLE finance_movements ADD CONSTRAINT finance_movement_sign CHECK(amount_cents<>0 AND (reversal_of IS NULL OR amount_cents<0) AND (adjustment_id IS NOT NULL OR reversal_of IS NOT NULL OR amount_cents>0));
+    CREATE UNIQUE INDEX finance_movement_adjustment ON finance_movements(adjustment_id,account_id) WHERE adjustment_id IS NOT NULL;
+    CREATE TRIGGER finance_adjustments_immutable BEFORE UPDATE OR DELETE ON finance_adjustments FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
+  `, "tenant_016");
 }
