@@ -344,3 +344,14 @@ Testes antes do código: `server/test/finance-reversal.test.ts` REV01–05 falha
 - `card.settle` aceita `receivableIds` (1 a 100, sem repetição); qualquer parcela já baixada ou estornada cancela o lote inteiro. Diferença entre depósito e previsto fica para a conciliação por extrato (Fase 4).
 
 Testes antes do código: `server/test/card-fees.test.ts` FEE01–03, LOT01–02 (4 falharam antes; FEE03 negativo já passava pela recusa de comando desconhecido), agora 5/5. UI: FEE-UI01 e LOT-UI01 em `tests/finance-card-crediario.spec.ts`; rodada financeira de tela 35/35.
+
+## ADJ — sangria, suprimento e transferência entre contas — 12/12/2026
+
+**Estado: implementado e verificado localmente; não publicado.**
+
+- `cash.adjust {accountId, kind: withdrawal|deposit, amountCents, reason}` (direito `finance.cash.manage`) só em caixa físico com o turno aberto pela própria pessoa no dia; sangria não deixa o caixa negativo. Entra no esperado do fechamento.
+- `account.transfer {fromAccountId, toAccountId, amountCents, reason}` (direito `finance.accounts.manage`): dois movimentos do mesmo valor; conta de origem precisa de saldo; caixa físico envolvido exige o turno aberto da pessoa.
+- Migração `tenant_016`: `finance_adjustments` imutável; `finance_movements.adjustment_id` com regra de sinal (estorno sempre negativo; pagamento e cartão sempre positivos; ajuste nos dois sentidos).
+- UI: botões Sangria, Suprimento e Transferir em "Contas e caixas".
+
+Testes antes do código: `server/test/finance-adjustments.test.ts` ADJ01–05 (4 falharam; ADJ04 negativo já passava pela recusa de comando desconhecido), agora 5/5, com finance/reversal 45/45 juntos. UI ADJ-UI01; rodada de tela financeira 44/44.

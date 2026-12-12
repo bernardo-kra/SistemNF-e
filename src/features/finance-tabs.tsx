@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { Field } from "@/components/ui";
 import { accessDate, accessRequest, AccessError } from "@/lib/access-api";
 import { money } from "@/lib/domain";
-import { financeBase, ReceiptDialog, ReceiveEditor, useFinanceCommand, type FinanceRow } from "./finance-live";
+import { Modal } from "@/components/ui";
+import { financeBase, financeTrap, parseLiveMoney, ReceiptDialog, ReceiveEditor, useFinanceCommand, type FinanceRow } from "./finance-live";
 import styles from "./access-control.module.css";
 import op from "./operations-page.module.css";
 
@@ -111,4 +112,22 @@ function CardFees({ tenant, onUnauthorized }: { tenant: string; onUnauthorized: 
       <div className="form-actions"><button type="submit" className="button button-secondary">Salvar taxa</button></div>
     </fieldset></form>
   </details>;
+}
+
+const adjustTitles = { withdrawal: "Sangria", deposit: "Suprimento", transfer: "Transferir entre contas" };
+/** Sangria/suprimento do caixa aberto e transferência entre contas: dinheiro que muda de lugar, sem ser receita. */
+export function AdjustDialog({ tenant, kind, account, accounts, onClose, onSaved, onUnauthorized }: { tenant: string; kind: "withdrawal" | "deposit" | "transfer"; account: FinanceRow; accounts: FinanceRow[]; onClose: () => void; onSaved: () => void; onUnauthorized: (error: unknown) => void }) {
+  const command = useFinanceCommand(tenant, onUnauthorized), [amount, setAmount] = useState(""), [reason, setReason] = useState(""), [target, setTarget] = useState("");
+  const targets = accounts.filter((row) => row.active && row.id !== account.id);
+  const hint = kind === "withdrawal" ? "Retira dinheiro do seu caixa aberto (ex.: levar para o cofre). Reduz o esperado no fechamento." : kind === "deposit" ? "Coloca dinheiro no seu caixa aberto (ex.: troco). Aumenta o esperado no fechamento." : "Move o valor de uma conta para outra. Caixa físico exige o seu turno aberto.";
+  return <Modal title={adjustTitles[kind]} onClose={() => { if (!command.busy) onClose(); }} onCancel={(event) => { event.preventDefault(); if (!command.busy) onClose(); }} onKeyDown={financeTrap}><form onSubmit={(event) => {
+    event.preventDefault(); let cents = 0; try { cents = parseLiveMoney(amount); } catch (failure) { command.setError(issue(failure)); return; }
+    void command.run(kind === "transfer" ? "account.transfer" : "cash.adjust", kind === "transfer" ? { fromAccountId: account.id, toAccountId: target, amountCents: cents, reason } : { accountId: account.id, kind, amountCents: cents, reason }, onSaved);
+  }}><fieldset className={op.form} disabled={command.busy}>{command.error && <p role="alert">{command.error}</p>}
+    <p>{account.name} · saldo {money(account.balanceCents)}</p><p className={styles.note}>{hint}</p>
+    {kind === "transfer" && <Field label="Conta de destino"><select aria-label="Conta de destino" required value={target} onChange={(event) => setTarget(event.target.value)}><option value="">Selecione</option>{targets.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}</select></Field>}
+    <Field label="Valor"><input required inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} /></Field>
+    <Field label="Motivo"><input required minLength={3} maxLength={300} value={reason} onChange={(event) => setReason(event.target.value)} /></Field>
+    <div className="form-actions"><button type="button" className="button button-secondary" onClick={onClose}>Cancelar</button><button type="submit" className="button button-primary" disabled={reason.trim().length < 3}>Confirmar</button></div>
+  </fieldset></form></Modal>;
 }

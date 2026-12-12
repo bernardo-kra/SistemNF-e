@@ -6,7 +6,8 @@ const tenantId = "10000000-0000-4000-8000-000000000001";
 const customer = { id: "10000000-0000-4000-8000-000000000010", name: "Cliente cartão QA", type: "Pessoa física", active: true, version: 1 };
 const product = { id: "10000000-0000-4000-8000-000000000020", name: "Notebook QA", sku: "NOTE-QA", salePriceCents: 250000, costCents: 150000, active: true, serialized: false, unit: "UN", version: 1, stock: { physical: 2, reserved: 0, available: 2, version: 1 } };
 const bank = { id: "10000000-0000-4000-8000-000000000030", name: "Banco QA", type: "bank", active: true, balanceCents: 0, version: 1 };
-const all = ["customers.read", "customers.create", "products.read", "stock.read", "sales.read", "sales.create", "sales.deliver", "finance.read", "finance.agreements.create", "finance.receive", "finance.reverse"];
+const cash = { id: "10000000-0000-4000-8000-000000000031", name: "Caixa QA", type: "cash", active: true, balanceCents: 10000, version: 1 };
+const all = ["finance.cash.manage", "finance.accounts.manage", "customers.read", "customers.create", "products.read", "stock.read", "sales.read", "sales.create", "sales.deliver", "finance.read", "finance.agreements.create", "finance.receive", "finance.reverse"];
 const agreement = { agreementId: "agreement-qa", sourceType: "sale", sourceId: "sale-qa", sourceLabel: "Venda 42", customerId: customer.id, customerName: customer.name, principalCents: 250000, paidCents: 200000, balanceCents: 50000, overdueCents: 0, nextDue: "2027-01-12", installmentCount: 1, status: "active", createdAt: "2026-12-12T12:00:00Z" };
 const receivable = (number: number, status = "open") => ({ id: `10000000-0000-4000-8000-00000000010${number}`, paymentId: "pay-card", cardSaleId: "card-sale", accountId: bank.id, accountName: bank.name, customerId: customer.id, customerName: customer.name, sourceLabel: "Venda 43", cardType: "credit", reference: "NSU 1", number, count: 2, grossCents: 5000, netCents: 4800, feeCents: 200, due: `2027-0${number}-10`, status, settledAt: status === "settled" ? "2027-01-10T12:00:00Z" : null, settledBy: null });
 const pixPayment = { id: "10000000-0000-4000-8000-000000000060", customerId: customer.id, amountCents: 50000, method: "pix", accountId: bank.id, reversal: null, receipt: { code: "REC-QA", companyName: "Loja QA", customerName: customer.name, amountCents: 50000, method: "pix", accountName: bank.name, receivedAt: "2026-12-12T12:00:00Z", receivedBy: "owner-qa", reference: "Pix QA", tenderedCents: 50000, changeCents: 0, allocations: [], remainingCents: 0 } };
@@ -28,7 +29,7 @@ async function connected(page: Page, rights = all) {
       else if (input.type === "payment.reverse") { payments = [{ ...pixPayment, version: 2, reversal: { reason: input.data.reason, at: "2026-12-12T13:00:00Z", by: "owner-qa", shiftId: null } }]; body = { tenantId, entityType: "payment", entity: payments[0] }; }
       else body = { tenantId, entityType: "sale", entity: { id: "sale-qa", number: 43, status: "delivered", customerId: customer.id, totalCents: 250000, agreementId: "agreement-card", financeStatus: "integrated", version: 1 } };
     }
-    else if (path.endsWith("/overview")) body = { ...pageData([{ id: customer.id, customerId: customer.id, customerName: customer.name, outstandingCents: 50000, overdueCents: 0, paidCents: 200000 }]), accounts: [bank], shifts: [], asOf: "2026-12-12" };
+    else if (path.endsWith("/overview")) body = { ...pageData([{ id: customer.id, customerId: customer.id, customerName: customer.name, outstandingCents: 50000, overdueCents: 0, paidCents: 200000 }]), accounts: [bank, cash], shifts: [{ id: "shift-qa", accountId: cash.id, status: "open", openedBy: "owner-qa", openedAt: new Date().toISOString(), openingBalanceCents: 0, version: 1 }], asOf: "2026-12-12" };
     else if (path.endsWith("/agreements")) body = { ...pageData(url.searchParams.get("status") === "settled" ? [] : [agreement]), asOf: "2026-12-12" };
     else if (path.endsWith("/card-receivables")) { const status = url.searchParams.get("status"); const items = cards.filter((row) => status === "all" || row.status === status); body = { ...pageData(items), asOf: "2026-12-12", months: items.map((row) => ({ month: row.due.slice(0, 7), count: 1, grossCents: row.grossCents, feeCents: row.feeCents, netCents: row.netCents })) }; }
     else if (path.endsWith("/card-fees")) body = pageData([{ id: "fee-qa", machine: "Maquininha QA", type: "credit", minInstallments: 2, maxInstallments: 12, feeBps: 800, firstDueDays: 30, active: true }]);
@@ -158,4 +159,24 @@ test("LOT-UI01 seleção de várias parcelas baixa em um único comando", async 
   await page.getByRole("dialog", { name: "Confirmar recebimento do cartão" }).getByRole("button", { name: "Confirmar recebimento", exact: true }).click();
   await expect.poll(() => api.commands.length).toBe(1);
   expect(api.commands[0]).toMatchObject({ type: "card.settle", data: { receivableIds: [receivable(1).id, receivable(2).id] } });
+});
+
+test("ADJ-UI01 sangria do próprio caixa e transferência para o banco enviam o comando certo", async ({ page }) => {
+  const api = await connected(page); await openFinance(page);
+  await page.getByText("Contas e caixas", { exact: true }).click();
+  await page.getByRole("button", { name: "Sangria de Caixa QA", exact: true }).click();
+  let dialog = page.getByRole("dialog", { name: "Sangria" });
+  await dialog.getByLabel("Valor", { exact: true }).fill("60,00"); await dialog.getByLabel("Motivo", { exact: true }).fill("Cofre");
+  await dialog.getByRole("button", { name: "Confirmar", exact: true }).click();
+  await expect.poll(() => api.commands.length).toBe(1);
+  expect(api.commands[0]).toMatchObject({ type: "cash.adjust", data: { accountId: cash.id, kind: "withdrawal", amountCents: 6000, reason: "Cofre" } });
+  const transfer = page.getByRole("button", { name: "Transferir de Caixa QA", exact: true });
+  if (!await transfer.isVisible()) await page.getByText("Contas e caixas", { exact: true }).click();
+  await transfer.click();
+  dialog = page.getByRole("dialog", { name: "Transferir entre contas" });
+  await dialog.getByLabel("Conta de destino", { exact: true }).selectOption(bank.id);
+  await dialog.getByLabel("Valor", { exact: true }).fill("40"); await dialog.getByLabel("Motivo", { exact: true }).fill("Depósito");
+  await dialog.getByRole("button", { name: "Confirmar", exact: true }).click();
+  await expect.poll(() => api.commands.length).toBe(2);
+  expect(api.commands[1]).toMatchObject({ type: "account.transfer", data: { fromAccountId: cash.id, toAccountId: bank.id, amountCents: 4000, reason: "Depósito" } });
 });
