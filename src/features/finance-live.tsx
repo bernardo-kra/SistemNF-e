@@ -50,7 +50,7 @@ export function useOverview(tenant: string, onUnauthorized: (error: unknown) => 
   }, [tenant, revision, onUnauthorized]);
   return { data, setData, error, refresh: () => setRevision((value) => value + 1) };
 }
-export type PaymentDraft = { method: string; accountId: string; reference: string; creditConfirmed: boolean; tendered: string; cardType?: "credit" | "debit"; installments?: number; gross?: string; net?: string; firstDue?: string };
+export type PaymentDraft = { method: string; accountId: string; reference: string; creditConfirmed: boolean; tendered: string; cardType?: "credit" | "debit"; installments?: number; gross?: string; net?: string; firstDue?: string; machine?: string };
 export const emptyPayment = (): PaymentDraft => ({ method: "cash", accountId: "", reference: "", creditConfirmed: false, tendered: "" });
 export const methodLabel = (method: string) => ({ cash: "Dinheiro", pix: "Pix", transfer: "Transferência", card: "Cartão" } as Record<string, string>)[method] ?? method;
 export function cardInput(draft: PaymentDraft, amountCents: number) {
@@ -59,6 +59,18 @@ export function cardInput(draft: PaymentDraft, amountCents: number) {
 }
 export function cardPreview(draft: PaymentDraft, amountCents: number): { plan: CardPlan | null; error: string } {
   try { return { plan: planCardReceivables(cardInput(draft, amountCents), amountCents, liveDay()), error: "" }; } catch (failure) { return { plan: null, error: issueMessage(failure) }; }
+}
+export function feeRule(fees: FinanceRow[], machine: string | undefined, type: string, installments: number) {
+  return machine ? fees.find((row) => row.machine === machine && row.type === type && installments >= row.minInstallments && installments <= row.maxInstallments) : undefined;
+}
+// Taxa cadastrada preenche líquido e primeiro recebimento; o operador ainda pode corrigir pelo comprovante.
+export function applyFeeRule(draft: PaymentDraft, fees: FinanceRow[], amountCents: number): PaymentDraft {
+  const type = draft.cardType ?? "credit", installments = type === "debit" ? 1 : draft.installments ?? 1, rule = feeRule(fees, draft.machine, type, installments);
+  if (!rule) return draft;
+  let gross = amountCents; try { if (draft.gross) gross = parseLiveMoney(draft.gross); } catch { return draft; }
+  const net = gross - Math.round(gross * rule.feeBps / 10000);
+  const [year, month, day] = liveDay().split("-").map(Number), first = new Date(Date.UTC(year, month - 1, day + rule.firstDueDays, 12)).toISOString().slice(0, 10);
+  return { ...draft, net: (net / 100).toFixed(2).replace(".", ","), firstDue: first };
 }
 const percent = (part: number, whole: number) => whole ? `${(part / whole * 100).toFixed(2).replace(".", ",")}%` : "0%";
 export function paymentData(draft: PaymentDraft, amountCents: number, overview: Overview | null, actorId: string) {
@@ -75,21 +87,27 @@ export function PaymentFields({ tenant, actorId, rights, draft, onChange, overvi
     <Field label="Conta"><select aria-label="Conta" required value={draft.accountId} onChange={(event) => set("accountId", event.target.value)}><option value="">Selecione</option>{accounts.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}</select></Field>
     {rights.includes("finance.accounts.manage") && <button type="button" className="button button-secondary" onClick={() => setAuxiliary("account")}>Cadastrar conta aqui</button>}
     {cash ? <><Field label="Valor entregue"><input inputMode="decimal" placeholder={money(amountCents)} value={draft.tendered} onChange={(event) => set("tendered", event.target.value)} /></Field><p>Troco: {(() => { try { return money(Math.max(0, (draft.tendered ? parseLiveMoney(draft.tendered) : amountCents) - amountCents)); } catch { return "Confira o valor"; } })()}</p>
-      {!shift && <p className={styles.note}>Selecione um caixa e abra seu turno para receber em dinheiro.</p>}{rights.includes("finance.cash.manage") && !shift && <button type="button" className="button button-secondary" onClick={() => setAuxiliary("shift")}>Abrir caixa aqui</button>}</> : draft.method === "card" ? <CardFields draft={draft} onChange={onChange} amountCents={amountCents} /> : <><Field label="Referência"><input required maxLength={160} value={draft.reference} onChange={(event) => set("reference", event.target.value)} /></Field><label><input type="checkbox" required checked={draft.creditConfirmed} onChange={(event) => set("creditConfirmed", event.target.checked)} />Crédito conferido manualmente</label><p className={styles.note}>Conferência manual. Não há consulta automática ao banco.</p></>}
+      {!shift && <p className={styles.note}>Selecione um caixa e abra seu turno para receber em dinheiro.</p>}{rights.includes("finance.cash.manage") && !shift && <button type="button" className="button button-secondary" onClick={() => setAuxiliary("shift")}>Abrir caixa aqui</button>}</> : draft.method === "card" ? <CardFields tenant={tenant} draft={draft} onChange={onChange} amountCents={amountCents} /> : <><Field label="Referência"><input required maxLength={160} value={draft.reference} onChange={(event) => set("reference", event.target.value)} /></Field><label><input type="checkbox" required checked={draft.creditConfirmed} onChange={(event) => set("creditConfirmed", event.target.checked)} />Crédito conferido manualmente</label><p className={styles.note}>Conferência manual. Não há consulta automática ao banco.</p></>}
     {auxiliary && <FinanceSetup tenant={tenant} kind={auxiliary} overview={overview} selectedAccount={draft.accountId} onClose={() => setAuxiliary(null)} onSaved={(entity) => { if (auxiliary === "account") onChange({ ...draft, method: entity.type === "cash" ? "cash" : "pix", accountId: entity.id }); onOverview(); setAuxiliary(null); }} onUnauthorized={onUnauthorized} />}
   </>;
 }
-function CardFields({ draft, onChange, amountCents }: { draft: PaymentDraft; onChange: (draft: PaymentDraft) => void; amountCents: number }) {
+function CardFields({ tenant, draft, onChange, amountCents }: { tenant: string; draft: PaymentDraft; onChange: (draft: PaymentDraft) => void; amountCents: number }) {
   const type = draft.cardType ?? "credit", preview = cardPreview(draft, amountCents), plan = preview.plan;
-  const set = (patch: Partial<PaymentDraft>) => onChange({ ...draft, ...patch });
+  const [fees, setFees] = useState<FinanceRow[]>([]);
+  useEffect(() => { const controller = new AbortController(); void accessRequest<{ tenantId: string; items: FinanceRow[] }>(`${financeBase(tenant)}/card-fees`, { signal: controller.signal }).then((result) => { if (result.tenantId === tenant && !controller.signal.aborted) setFees(result.items); }).catch(() => { /* sem taxas cadastradas: digitação manual */ }); return () => controller.abort(); }, [tenant]);
+  const machines = [...new Set(fees.map((row) => row.machine))];
+  const set = (patch: Partial<PaymentDraft>) => onChange(applyFeeRule({ ...draft, ...patch }, fees, amountCents));
+  const rule = feeRule(fees, draft.machine, type, type === "debit" ? 1 : draft.installments ?? 1);
   return <>
+    {machines.length > 0 && <Field label="Maquininha"><select aria-label="Maquininha" value={draft.machine ?? ""} onChange={(event) => set({ machine: event.target.value || undefined })}><option value="">Digitar líquido manualmente</option>{machines.map((name) => <option key={name} value={name}>{name}</option>)}</select></Field>}
+    {draft.machine && !rule && <p className={styles.note}>Sem taxa cadastrada para esta modalidade. Informe o líquido da maquininha.</p>}
     <Field label="Tipo do cartão"><select aria-label="Tipo do cartão" value={type} onChange={(event) => set({ cardType: event.target.value as "credit" | "debit", installments: 1, firstDue: "" })}><option value="credit">Crédito</option><option value="debit">Débito</option></select></Field>
     {type === "credit" && <Field label="Parcelas na maquininha"><input type="number" min={1} max={24} required value={draft.installments ?? 1} onChange={(event) => set({ installments: Number(event.target.value) })} /></Field>}
     <Field label="Valor cobrado na maquininha"><input inputMode="decimal" placeholder={money(amountCents)} value={draft.gross ?? ""} onChange={(event) => set({ gross: event.target.value })} /></Field>
-    <Field label="Valor líquido da maquininha"><input inputMode="decimal" required value={draft.net ?? ""} onChange={(event) => set({ net: event.target.value })} /></Field>
-    <Field label="Primeiro recebimento"><input type="date" value={draft.firstDue || defaultCardFirstDue(type, liveDay())} onChange={(event) => set({ firstDue: event.target.value })} /></Field>
-    <Field label="Autorização ou NSU"><input maxLength={160} value={draft.reference} onChange={(event) => set({ reference: event.target.value })} /></Field>
-    <label><input type="checkbox" required checked={draft.creditConfirmed} onChange={(event) => set({ creditConfirmed: event.target.checked })} />Pagamento aprovado na maquininha</label>
+    <Field label="Valor líquido da maquininha"><input inputMode="decimal" required value={draft.net ?? ""} onChange={(event) => onChange({ ...draft, net: event.target.value })} /></Field>
+    <Field label="Primeiro recebimento"><input type="date" value={draft.firstDue || defaultCardFirstDue(type, liveDay())} onChange={(event) => onChange({ ...draft, firstDue: event.target.value })} /></Field>
+    <Field label="Autorização ou NSU"><input maxLength={160} value={draft.reference} onChange={(event) => onChange({ ...draft, reference: event.target.value })} /></Field>
+    <label><input type="checkbox" required checked={draft.creditConfirmed} onChange={(event) => onChange({ ...draft, creditConfirmed: event.target.checked })} />Pagamento aprovado na maquininha</label>
     {plan ? <div><p><strong>Taxa da maquininha: {money(plan.feeCents)} ({percent(plan.feeCents, plan.grossCents)} do valor cobrado)</strong></p>
       <p className={styles.note}>O cliente fica quitado agora. O líquido de cada parcela entra na conta quando você marcar como recebido em Cartões a receber.</p>
       <ol aria-label="Recebíveis do cartão">{plan.rows.map((row) => <li key={row.number}>{row.number}/{row.count} · {row.due} · Bruto {money(row.grossCents)} · Taxa {money(row.feeCents)} · Líquido {money(row.netCents)}</li>)}</ol></div>
