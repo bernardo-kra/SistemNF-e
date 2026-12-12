@@ -6,7 +6,7 @@ import { reportExportLimit, reportInteger, reportQuery, reportTransaction } from
 function filters(raw: unknown, exporting: boolean) {
   const { input, common, limit, offset } = reportQuery(raw, ["method"], exporting);
   const method = input.method ?? "";
-  if (method !== "" && method !== "cash" && method !== "pix" && method !== "transfer") throw invalidInput();
+  if (method !== "" && method !== "cash" && method !== "pix" && method !== "transfer" && method !== "card") throw invalidInput();
   const selected: ReceiptFilters = { ...common, method };
   return { selected, limit, offset };
 }

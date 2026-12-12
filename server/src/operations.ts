@@ -199,7 +199,7 @@ async function apply(client: PoolClient, domain: Domain, type: string, data: Bod
     let payment: FinanceRecord | undefined;
     if (data.payment !== undefined) {
       const input = inputRecord(data.payment), terms = inputRecord(data.terms);
-      allowedKeys(input, ["amountCents", "method", "accountId", "shiftId", "reference", "creditConfirmed", "tenderedCents"]);
+      allowedKeys(input, ["amountCents", "method", "accountId", "shiftId", "reference", "creditConfirmed", "tenderedCents", "card"]);
       if (input.amountCents !== terms.downPaymentCents || !input.amountCents) throw invalidInput("O recebimento deve corresponder à entrada.");
       const down = (await client.query("SELECT id FROM finance_installments WHERE agreement_id=$1 AND kind='down_payment'", [agreement.id])).rows[0];
       if (!down) throw invalidInput();

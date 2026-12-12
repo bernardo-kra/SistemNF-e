@@ -95,7 +95,7 @@ test("REL03 pagamento rateado conta uma vez, ignora promessa/venda e não altera
 
 test("REL04 datas e filtros fechados inválidos são recusados e indisponibilidade não vira zero", async () => {
   await scenario(async (app, cookie) => {
-    for (const query of ["", "from=2026-02-30&to=2026-03-01", "from=2026-12-01&to=2026-11-01", "from=2026-11-01&to=2026-11-30&limit=101", "from=2026-11-01&to=2026-11-30&offset=-1", "from=2026-11-01&to=2026-11-30&method=card", "from=2026-11-01&to=2026-11-30&company=other", "from=2026-11-01&to=2026-11-30&q=a&q=b"])
+    for (const query of ["", "from=2026-02-30&to=2026-03-01", "from=2026-12-01&to=2026-11-01", "from=2026-11-01&to=2026-11-30&limit=101", "from=2026-11-01&to=2026-11-30&offset=-1", "from=2026-11-01&to=2026-11-30&method=cheque", "from=2026-11-01&to=2026-11-30&company=other", "from=2026-11-01&to=2026-11-30&q=a&q=b"])
       assertError(await get(app, cookie, query), 400);
     const broken = await fixture.app({ tenantDatabaseUrls: { a: "postgresql://invalid:invalid@127.0.0.1:1/missing" } });
     try { assertError(await get(broken, cookie), 503); } finally { await broken.close(); }
