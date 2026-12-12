@@ -16,7 +16,8 @@ const selection = `FROM finance_payments p
   WHERE p.at >= ($1::date::timestamp AT TIME ZONE 'America/Sao_Paulo')
     AND p.at < (($2::date + 1)::timestamp AT TIME ZONE 'America/Sao_Paulo')
     AND strpos(lower(p.receipt->>'customerName'),lower($3))>0
-    AND ($4='' OR p.method=$4)`;
+    AND ($4='' OR p.method=$4)
+    AND NOT EXISTS (SELECT 1 FROM finance_reversals v WHERE v.payment_id=p.id)`;
 
 export async function readReceiptReport(access: FinanceAccess, raw: unknown, exporting = false): Promise<ReceiptReport> {
   financeNeed(access, "finance.read");

@@ -15,7 +15,8 @@ function filters(raw: unknown, exporting: boolean) {
 const candidates = `WITH paid AS (
   SELECT a.installment_id,sum(a.amount_cents) AS amount
   FROM finance_allocations a JOIN finance_payments p ON p.id=a.payment_id
-  WHERE p.at < (($3::date+1)::timestamp AT TIME ZONE 'America/Sao_Paulo') GROUP BY a.installment_id
+  WHERE p.at < (($3::date+1)::timestamp AT TIME ZONE 'America/Sao_Paulo')
+    AND NOT EXISTS (SELECT 1 FROM finance_reversals v WHERE v.payment_id=p.id AND v.at < (($3::date+1)::timestamp AT TIME ZONE 'America/Sao_Paulo')) GROUP BY a.installment_id
 ), balances AS (
   SELECT i.id,i.agreement_id,i.kind,i.number,i.count,i.due,i.created_at,i.amount_cents,
     g.customer_id,g.customer_name,g.source_type,g.source_id,g.source_label,
