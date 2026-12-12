@@ -180,3 +180,27 @@ test("ADJ-UI01 sangria do próprio caixa e transferência para o banco enviam o 
   await expect.poll(() => api.commands.length).toBe(2);
   expect(api.commands[1]).toMatchObject({ type: "account.transfer", data: { fromAccountId: cash.id, toAccountId: bank.id, amountCents: 4000, reason: "Depósito" } });
 });
+
+test("MIX-UI01 venda à vista dividida em Pix e cartão envia dois meios que somam o total", async ({ page }) => {
+  const api = await connected(page);
+  await page.goto("/vendas/"); await page.getByRole("button", { name: "Nova venda", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Nova venda", exact: true });
+  await dialog.getByRole("combobox", { name: "Cliente", exact: true }).fill(customer.name); await dialog.getByRole("option", { name: customer.name }).click();
+  await selectSaleProduct(dialog, product.name, 1);
+  await dialog.getByLabel("Condição de pagamento", { exact: true }).selectOption("cash");
+  await dialog.getByLabel("Meio de pagamento", { exact: true }).selectOption("pix");
+  await dialog.getByLabel("Conta", { exact: true }).selectOption(bank.id);
+  await dialog.getByLabel("Referência", { exact: true }).fill("Pix QA"); await dialog.getByLabel("Crédito conferido manualmente", { exact: true }).check();
+  await dialog.getByRole("button", { name: "Adicionar outro meio de pagamento", exact: true }).click();
+  const second = dialog.getByRole("group", { name: "Meio de pagamento 2" });
+  await second.getByLabel("Valor do meio 2", { exact: true }).fill("2000,00");
+  await second.getByLabel("Meio de pagamento", { exact: true }).selectOption("card");
+  await second.getByLabel("Conta", { exact: true }).selectOption(bank.id);
+  await second.getByLabel("Valor líquido da maquininha", { exact: true }).fill("1900,00");
+  await second.getByLabel("Pagamento aprovado na maquininha", { exact: true }).check();
+  await expect(dialog).toContainText("Meio 1: R$ 500,00");
+  await dialog.getByRole("button", { name: "Concluir venda", exact: true }).click();
+  await expect.poll(() => api.commands.length).toBe(1);
+  expect(api.commands[0].data.payment).toBeUndefined();
+  expect(api.commands[0].data.payments).toMatchObject([{ method: "pix", amountCents: 50000, reference: "Pix QA" }, { method: "card", amountCents: 200000, card: { grossCents: 200000, netCents: 190000 } }]);
+});
