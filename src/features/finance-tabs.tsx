@@ -64,14 +64,14 @@ export function CardReceivablesList({ tenant, rights, onUnauthorized }: { tenant
   return <div>
     <p>Parcelas que a maquininha vai depositar. O valor só entra no saldo da conta quando você marca como recebido.</p>
     {(error || command.error) && <p className={styles.error} role="alert">{error || command.error}</p>}
-    <div className={styles.filters}><Field label="Situação do recebível"><select aria-label="Situação do recebível" value={status} onChange={(event) => { setStatus(event.target.value); setOffset(0); }}><option value="open">A receber</option><option value="settled">Recebidos</option><option value="all">Todos</option></select></Field></div>
+    <div className={styles.filters}><Field label="Situação do recebível"><select aria-label="Situação do recebível" value={status} onChange={(event) => { setStatus(event.target.value); setOffset(0); }}><option value="open">A receber</option><option value="settled">Recebidos</option><option value="reversed">Estornados</option><option value="all">Todos</option></select></Field></div>
     {!data ? <p className={styles.empty}>Carregando cartões…</p> : <>
       {!!data.months?.length && <div className={styles.tableWrap}><table className={styles.table} aria-label="Resumo por mês"><thead><tr><th>Mês</th><th>Parcelas</th><th>Bruto</th><th>Taxa</th><th>Líquido</th></tr></thead><tbody>
         {data.months.map((row) => <tr key={row.month}><td>{monthName(row.month)}</td><td>{row.count}</td><td>{money(row.grossCents)}</td><td>{money(row.feeCents)}</td><td><strong>{money(row.netCents)}</strong></td></tr>)}
       </tbody></table></div>}
       <div className={styles.tableWrap}><table className={styles.table} aria-label="Parcelas do cartão"><thead><tr><th>Vencimento</th><th>Cliente</th><th>Origem</th><th>Parcela</th><th>Bruto</th><th>Taxa</th><th>Líquido</th><th>Conta</th><th>Ações</th></tr></thead><tbody>
         {data.items.map((row) => <tr key={row.id}><td>{brDate(row.due)}</td><td>{row.customerName}</td><td>{row.sourceLabel}</td><td>{row.cardType === "debit" ? "Débito" : `Crédito ${row.number}/${row.count}`}</td><td>{money(row.grossCents)}</td><td>{money(row.feeCents)}</td><td>{money(row.netCents)}</td><td>{row.accountName}</td>
-          <td>{row.status === "settled" ? <span>Recebido em {accessDate(row.settledAt)}</span> : rights.includes("finance.receive") && <button disabled={command.busy} onClick={() => setSettling(row)}>Marcar como recebido</button>}</td></tr>)}
+          <td>{row.status === "settled" ? <span>Recebido em {accessDate(row.settledAt)}</span> : row.status === "reversed" ? <span>Estornado</span> : rights.includes("finance.receive") && <button disabled={command.busy} onClick={() => setSettling(row)}>Marcar como recebido</button>}</td></tr>)}
       </tbody></table></div>
       {!data.items.length && <p className={styles.empty}>Nenhuma parcela de cartão neste filtro.</p>}
       <Pager total={data.total} offset={offset} onOffset={setOffset} noun="parcelas" />

@@ -432,4 +432,17 @@ export async function migrateTenant(pool: Pool): Promise<void> {
     CREATE TRIGGER finance_card_receivables_immutable BEFORE UPDATE OR DELETE ON finance_card_receivables FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
     CREATE TRIGGER finance_card_settlements_immutable BEFORE UPDATE OR DELETE ON finance_card_settlements FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
   `, "tenant_013");
+  await migrate(pool, "tenant", `
+    CREATE TABLE finance_reversals (
+      payment_id uuid PRIMARY KEY REFERENCES finance_payments(id),reason text NOT NULL CHECK(length(reason) BETWEEN 3 AND 300),
+      shift_id uuid REFERENCES finance_shifts(id),at timestamptz NOT NULL,actor_id text NOT NULL
+    );
+    ALTER TABLE finance_movements DROP CONSTRAINT finance_movements_amount_cents_check;
+    ALTER TABLE finance_movements DROP CONSTRAINT finance_movement_origin;
+    ALTER TABLE finance_movements ADD COLUMN reversal_of uuid UNIQUE REFERENCES finance_reversals(payment_id);
+    ALTER TABLE finance_movements ADD CONSTRAINT finance_movement_origin CHECK(num_nonnulls(payment_id,card_receivable_id,reversal_of)=1);
+    ALTER TABLE finance_movements ADD CONSTRAINT finance_movement_sign CHECK(amount_cents<>0 AND (amount_cents<0)=(reversal_of IS NOT NULL));
+    CREATE VIEW finance_effective_allocations AS SELECT a.* FROM finance_allocations a WHERE NOT EXISTS (SELECT 1 FROM finance_reversals r WHERE r.payment_id=a.payment_id);
+    CREATE TRIGGER finance_reversals_immutable BEFORE UPDATE OR DELETE ON finance_reversals FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
+  `, "tenant_014");
 }

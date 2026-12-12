@@ -322,3 +322,15 @@ Evidências da abertura, com dados fictícios: [computador — 1440 × 1000](evi
 - UI: opção "Cartão (maquininha)" no meio de pagamento com prévia da taxa e das parcelas; abas Clientes, Crediário e Cartões a receber no Financeiro; recibo mostra bruto, taxa e líquido; relatório de recebimentos reconhece Cartão.
 
 Testes antes do código: `server/test/card-crediario.test.ts` (CARD01–05, CRED01–03) falharam 8/8 antes das fontes e passam 8/8. Correção justificada de oráculo: CARD04 contava recebíveis de toda a empresa de teste, compartilhada entre cenários; passou a filtrar pelo cliente do cenário. `receipt-reports.test.ts` usava `method=card` como exemplo de meio inexistente; passou a usar `cheque`, pois cartão agora existe. Suíte do servidor: 394/405; as 10 falhas restantes (ACC-02, BR09, SIM01–07, NEON01) também falham no `main` sem estas mudanças neste ambiente, e `infrastructure.test.ts` passou 4/4 isolado. Playwright financeiro (finance-live, order-receive, cash-opening, receipt-reports): 48/48. Sem integração com adquirente, antecipação ou conciliação por arquivo.
+
+## REV — estorno de recebimento — 12/12/2026
+
+**Estado: implementado e verificado localmente; não publicado.** Fase 1 do planejamento de desenvolvimento aprovado pelo usuário em 12/12/2026.
+
+- Comando `payment.reverse {paymentId, reason}` com direito novo `finance.reverse` (depende de `finance.read` e `finance.receive`; dono recebe por padrão, funcionário só por concessão). Motivo de 3 a 300 caracteres.
+- Nada é apagado: `finance_reversals` (migração `tenant_014`) registra o evento; a view `finance_effective_allocations` ignora alocações de pagamentos estornados, então as parcelas voltam a ficar abertas em extrato, visão geral, crediário, OS e recebimento seguinte. Relatório de recebimentos não conta pagamentos estornados; relatório de parcelas por data-base só desconta estornos feitos até a data.
+- Conta: movimento negativo (`reversal_of`) na conta do pagamento. Dinheiro exige o próprio caixa aberto no dia e entra no esperado do turno. Cartão: cancela os recebíveis ainda não baixados (situação `reversed`) e é recusado (409) se alguma parcela já caiu.
+- Replay com o mesmo `requestId` devolve o mesmo resultado; segundo estorno 409. Recibo continua disponível, marcado como estornado.
+- UI: botão "Estornar recebimento" no extrato do cliente (só com o direito), diálogo com motivo e efeito; filtro "Estornados" em Cartões a receber.
+
+Testes antes do código: `server/test/finance-reversal.test.ts` REV01–05 falharam 5/5 e passam 5/5; `tests/finance-card-crediario.spec.ts` (CARD-UI01–03, CRED-UI01, REV-UI01–02) 6/6. Correções justificadas de oráculo: OP16 e a lista de direitos financeiros de `accounts.test.ts` passaram a incluir `finance.reverse`. ACC-02 continua falhando por motivo anterior (falta `fiscal.simulate` no oráculo), registrado para a Fase 5.

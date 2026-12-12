@@ -10,7 +10,7 @@ export type FinanceAccess = { tenantId: string; actorId: string; actorName?: str
 export type FinanceKind = "account" | "shift" | "agreement" | "payment" | "card";
 export type FinanceRecord = { entity_type: FinanceKind; id: string; body: Json; version: number; created_at: Date; updated_at: Date; created_by: string; updated_by: string };
 export const financeKinds: readonly string[] = ["account", "shift", "agreement", "payment", "card"];
-export const financeCommands: Record<string, Permission> = { "account.create": "finance.accounts.manage", "shift.open": "finance.cash.manage", "shift.close": "finance.cash.manage", "agreement.create": "finance.agreements.create", "payment.receive": "finance.receive", "card.settle": "finance.receive" };
+export const financeCommands: Record<string, Permission> = { "account.create": "finance.accounts.manage", "shift.open": "finance.cash.manage", "shift.close": "finance.cash.manage", "agreement.create": "finance.agreements.create", "payment.receive": "finance.receive", "card.settle": "finance.receive", "payment.reverse": "finance.reverse" };
 export function financeNeed(access: FinanceAccess, permission: Permission) { if (!access.permissions.includes(permission)) throw forbidden(); }
 function integer(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): number {
   if (!Number.isSafeInteger(value) || (value as number) < min || (value as number) > max) throw invalidInput("Confira os valores informados.");
@@ -42,7 +42,7 @@ export async function financeEntity(client: PoolClient, kind: string, id: string
   const tables: Record<string, string> = { account: "finance_accounts", shift: "finance_shifts", agreement: "finance_agreements", payment: "finance_payments" };
   const table = tables[kind];
   if (!table) throw notFound();
-  const row = (await client.query(`SELECT * FROM ${table} WHERE id=$1`, [requireUuid(id)])).rows[0];
+  const row = (await client.query(kind === "payment" ? `${paymentQuery} WHERE p.id=$1` : `SELECT * FROM ${table} WHERE id=$1`, [requireUuid(id)])).rows[0];
   if (!row) throw notFound();
   return projectFinance(kind, row, kind === "account" ? await accountBalance(client, row.id) : undefined);
 }
@@ -51,7 +51,8 @@ function projectFinance(kind: string, row: Json, balanceCents = 0): FinanceRecor
   if (kind === "shift") return record("shift", row, { accountId: row.account_id, status: row.status, openedBy: row.opened_by, openedAt: row.opened_at.toISOString(), openingBalanceCents: cents(row.opening_balance_cents),
     ...(row.closed_at ? { closedAt: row.closed_at.toISOString(), closedBy: row.closed_by, countedCents: cents(row.counted_cents), expectedCents: cents(row.expected_cents), differenceCents: integer(Number(row.difference_cents), -Number.MAX_SAFE_INTEGER) } : {}) }, row.version);
   if (kind === "agreement") return record("agreement", row, { sourceType: row.source_type, sourceId: row.source_id, sourceLabel: row.source_label, customerId: row.customer_id, customerName: row.customer_name, principalCents: cents(row.principal_cents) });
-  return record("payment", row, { customerId: row.customer_id, accountId: row.account_id, shiftId: row.shift_id, amountCents: cents(row.amount_cents), method: row.method, reference: row.reference, at: row.at.toISOString(), actorId: row.actor_id, receipt: row.receipt, allocations: row.receipt.allocations });
+  const reversal = row.reversal_at ? { reason: row.reversal_reason, at: row.reversal_at.toISOString(), by: row.reversal_by, shiftId: row.reversal_shift ?? null } : null;
+  return record("payment", row, { reversal, customerId: row.customer_id, accountId: row.account_id, shiftId: row.shift_id, amountCents: cents(row.amount_cents), method: row.method, reference: row.reference, at: row.at.toISOString(), actorId: row.actor_id, receipt: row.receipt, allocations: row.receipt.allocations }, reversal ? 2 : 1);
 }
 async function audit(client: PoolClient, access: FinanceAccess, row: FinanceRecord, action: string, now: Date, before: Json = {}) {
   const permitted = ["type", "status", "amountCents", "netCents", "grossCents", "principalCents", "accountId", "sourceType", "sourceId", "openingBalanceCents", "countedCents", "expectedCents", "differenceCents"];
@@ -75,22 +76,23 @@ export async function createAgreement(client: PoolClient, access: FinanceAccess,
   await client.query("INSERT INTO finance_installments SELECT id,agreement_id,kind,number,count,amount_cents,due,created_at FROM jsonb_to_recordset($1::jsonb) AS x(id uuid,agreement_id uuid,kind text,number integer,count integer,amount_cents bigint,due date,created_at timestamptz)", [JSON.stringify(batch)]);
   const result = await financeEntity(client, "agreement", id); await audit(client, access, result, "agreement.create", now); return result;
 }
+const paymentQuery = `SELECT p.*,v.reason AS reversal_reason,v.at AS reversal_at,v.actor_id AS reversal_by,v.shift_id AS reversal_shift FROM finance_payments p LEFT JOIN finance_reversals v ON v.payment_id=p.id`;
 const cardQuery = `SELECT r.id,r.card_sale_id,r.number,r.count,r.gross_cents::text,r.net_cents::text,r.due::text,
-  s.payment_id,s.account_id,s.card_type,s.created_at,s.created_by,p.customer_id,p.receipt,p.reference,a.name AS account_name,t.settled_at,t.settled_by
+  s.payment_id,s.account_id,s.card_type,s.created_at,s.created_by,p.customer_id,p.receipt,p.reference,a.name AS account_name,t.settled_at,t.settled_by,v.at AS reversed_at
   FROM finance_card_receivables r JOIN finance_card_sales s ON s.id=r.card_sale_id JOIN finance_payments p ON p.id=s.payment_id
-  JOIN finance_accounts a ON a.id=s.account_id LEFT JOIN finance_card_settlements t ON t.receivable_id=r.id`;
+  JOIN finance_accounts a ON a.id=s.account_id LEFT JOIN finance_card_settlements t ON t.receivable_id=r.id LEFT JOIN finance_reversals v ON v.payment_id=s.payment_id`;
 function cardDto(row: Json) {
   const grossCents = cents(row.gross_cents), netCents = cents(row.net_cents);
   const labels = [...new Set((row.receipt.allocations ?? []).map((line: Json) => line.sourceLabel))];
   return { paymentId: row.payment_id, cardSaleId: row.card_sale_id, accountId: row.account_id, accountName: row.account_name, customerId: row.customer_id, customerName: row.receipt.customerName,
     sourceLabel: labels.join(", "), cardType: row.card_type, reference: row.reference, number: row.number, count: row.count, grossCents, netCents, feeCents: grossCents - netCents, due: row.due,
-    status: row.settled_at ? "settled" : "open", settledAt: row.settled_at ? row.settled_at.toISOString() : null, settledBy: row.settled_by ?? null };
+    status: row.settled_at ? "settled" : row.reversed_at ? "reversed" : "open", settledAt: row.settled_at ? row.settled_at.toISOString() : null, settledBy: row.settled_by ?? null };
 }
 const installmentQuery = `SELECT i.id,i.agreement_id,i.kind,i.number,i.count,i.amount_cents::text,i.due::text,i.created_at,
   g.customer_id,g.customer_name,g.source_type,g.source_id,g.source_label,
   COALESCE(p.paid,0)::text AS paid_cents
   FROM finance_installments i JOIN finance_agreements g ON g.id=i.agreement_id
-  LEFT JOIN (SELECT installment_id,sum(amount_cents) AS paid FROM finance_allocations GROUP BY installment_id) p ON p.installment_id=i.id`;
+  LEFT JOIN (SELECT installment_id,sum(amount_cents) AS paid FROM finance_effective_allocations GROUP BY installment_id) p ON p.installment_id=i.id`;
 function installmentDto(row: Json) {
   const amountCents = cents(row.amount_cents), paidCents = cents(row.paid_cents);
   return { id: row.id, agreementId: row.agreement_id, customerId: row.customer_id, customerName: row.customer_name, sourceType: row.source_type, sourceId: row.source_id, sourceLabel: row.source_label, kind: row.kind, number: row.number, count: row.count, amountCents, paidCents, balanceCents: integer(amountCents - paidCents), due: row.due, createdAt: row.created_at.toISOString() };
@@ -170,9 +172,26 @@ export async function receivePayment(client: PoolClient, access: FinanceAccess, 
 }
 export async function applyFinance(client: PoolClient, access: FinanceAccess, now: Date, type: string, data: Json): Promise<FinanceRecord> {
   if (type === "payment.receive") return receivePayment(client, access, now, data);
+  if (type === "payment.reverse") {
+    // Estorno é um evento novo: o pagamento e o recibo ficam no histórico; as alocações deixam de contar.
+    financeNeed(access, "finance.reverse"); allowedKeys(data, ["paymentId", "reason"]);
+    const id = requireUuid(data.paymentId), reason = text(data.reason, 300); if (reason.length < 3) throw invalidInput("Informe o motivo do estorno.");
+    const payment = (await client.query(`${paymentQuery} WHERE p.id=$1`, [id])).rows[0]; if (!payment) throw notFound(); if (payment.reversal_at) throw conflict();
+    let shiftId: string | null = null;
+    if (payment.method === "card") {
+      if ((await client.query("SELECT 1 FROM finance_card_sales s JOIN finance_card_receivables r ON r.card_sale_id=s.id JOIN finance_card_settlements t ON t.receivable_id=r.id WHERE s.payment_id=$1 LIMIT 1", [id])).rowCount) throw conflict();
+    } else if (payment.method === "cash") {
+      const shift = (await client.query("SELECT * FROM finance_shifts WHERE account_id=$1 AND status='open'", [payment.account_id])).rows[0];
+      if (!shift || shift.opened_by !== access.actorId || financialDay(shift.opened_at) !== financialDay(now) || +shift.opened_at > +now) throw conflict();
+      shiftId = shift.id;
+    }
+    await client.query("INSERT INTO finance_reversals(payment_id,reason,shift_id,at,actor_id) VALUES($1,$2,$3,$4,$5)", [id, reason, shiftId, now, access.actorId]);
+    if (payment.method !== "card") await client.query("INSERT INTO finance_movements(id,account_id,reversal_of,shift_id,amount_cents,at) VALUES($1,$2,$3,$4,$5,$6)", [randomUUID(), payment.account_id, id, shiftId, -cents(payment.amount_cents), now]);
+    const result = await financeEntity(client, "payment", id); await audit(client, access, result, type, now, { status: "received" }); return result;
+  }
   if (type === "card.settle") {
     financeNeed(access, "finance.receive"); allowedKeys(data, ["receivableId"]); const id = requireUuid(data.receivableId);
-    const row = (await client.query(`${cardQuery} WHERE r.id=$1`, [id])).rows[0]; if (!row) throw notFound(); if (row.settled_at) throw conflict();
+    const row = (await client.query(`${cardQuery} WHERE r.id=$1`, [id])).rows[0]; if (!row) throw notFound(); if (row.settled_at || row.reversed_at) throw conflict();
     const account = (await client.query("SELECT active FROM finance_accounts WHERE id=$1", [row.account_id])).rows[0]; if (!account?.active) throw conflict();
     const amount = cents(row.net_cents); integer(await accountBalance(client, row.account_id) + amount);
     const movementId = randomUUID();
@@ -216,7 +235,7 @@ export async function readFinance(access: FinanceAccess, resource: string, raw: 
   const source = paymentSource(query); if (source && resource !== "installments") throw invalidInput();
   const customerId = query.customerId === undefined ? null : requireUuid(query.customerId), accountId = query.accountId === undefined ? null : requireUuid(query.accountId);
   const q = query.q === undefined ? "" : text(query.q, 100, true), status = query.status ?? "all";
-  const statuses = resource === "agreements" ? ["all", "active", "overdue", "settled"] : resource === "card-receivables" ? ["all", "open", "settled"] : ["all", "open", "overdue"];
+  const statuses = resource === "agreements" ? ["all", "active", "overdue", "settled"] : resource === "card-receivables" ? ["all", "open", "settled", "reversed"] : ["all", "open", "overdue"];
   if (typeof status !== "string" || !statuses.includes(status)) throw invalidInput();
   let client: PoolClient | undefined;
   try {
@@ -225,7 +244,7 @@ export async function readFinance(access: FinanceAccess, resource: string, raw: 
     let result: Json;
     if (resource === "overview") {
       const aggregate = `WITH sums AS (SELECT g.customer_id,sum(i.amount_cents-COALESCE(a.paid,0)) AS outstanding,sum(CASE WHEN i.due<$1::date THEN i.amount_cents-COALESCE(a.paid,0) ELSE 0 END) AS overdue,sum(COALESCE(a.paid,0)) AS paid
-        FROM finance_installments i JOIN finance_agreements g ON g.id=i.agreement_id LEFT JOIN (SELECT installment_id,sum(amount_cents) paid FROM finance_allocations GROUP BY installment_id) a ON a.installment_id=i.id GROUP BY g.customer_id)
+        FROM finance_installments i JOIN finance_agreements g ON g.id=i.agreement_id LEFT JOIN (SELECT installment_id,sum(amount_cents) paid FROM finance_effective_allocations GROUP BY installment_id) a ON a.installment_id=i.id GROUP BY g.customer_id)
         SELECT c.id,c.name,s.outstanding::text,s.overdue::text,s.paid::text FROM sums s JOIN customers c ON c.id=s.customer_id WHERE strpos(lower(c.name),lower($2))>0 AND ($3::uuid IS NULL OR c.id=$3) ${status === "open" ? "AND s.outstanding>0" : status === "overdue" ? "AND s.overdue>0" : ""}`;
       const values = [asOf, q, customerId];
       const count = (await client.query(`SELECT count(*)::int AS total FROM (${aggregate}) x`, values)).rows[0].total;
@@ -249,7 +268,7 @@ export async function readFinance(access: FinanceAccess, resource: string, raw: 
           COALESCE(sum(CASE WHEN i.due<$1::date THEN i.amount_cents-COALESCE(p.paid,0) ELSE 0 END),0)::text AS overdue,
           min(i.due) FILTER (WHERE i.amount_cents>COALESCE(p.paid,0))::text AS next_due
         FROM finance_agreements g JOIN finance_installments i ON i.agreement_id=g.id
-        LEFT JOIN (SELECT installment_id,sum(amount_cents) AS paid FROM finance_allocations GROUP BY installment_id) p ON p.installment_id=i.id
+        LEFT JOIN (SELECT installment_id,sum(amount_cents) AS paid FROM finance_effective_allocations GROUP BY installment_id) p ON p.installment_id=i.id
         WHERE strpos(lower(g.customer_name),lower($2))>0 AND ($3::uuid IS NULL OR g.customer_id=$3) GROUP BY g.id`;
       const filter = status === "active" ? "WHERE x.principal_cents::bigint>x.paid::bigint" : status === "overdue" ? "WHERE x.overdue::bigint>0" : status === "settled" ? "WHERE x.principal_cents::bigint=x.paid::bigint" : "";
       const values = [asOf, q, customerId];
@@ -263,8 +282,8 @@ export async function readFinance(access: FinanceAccess, resource: string, raw: 
       }), total: count, ...page, asOf };
     } else if (resource === "card-receivables") {
       const values: unknown[] = [customerId, accountId, saleId];
-      const clauses = `($1::uuid IS NULL OR p.customer_id=$1) AND ($2::uuid IS NULL OR s.account_id=$2) AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM finance_allocations l JOIN finance_installments i ON i.id=l.installment_id JOIN finance_agreements g ON g.id=i.agreement_id WHERE l.payment_id=p.id AND g.source_id=$3))`
-        + (status === "open" ? " AND t.settled_at IS NULL" : status === "settled" ? " AND t.settled_at IS NOT NULL" : "");
+      const clauses = `($1::uuid IS NULL OR p.customer_id=$1) AND ($2::uuid IS NULL OR s.account_id=$2) AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM finance_effective_allocations l JOIN finance_installments i ON i.id=l.installment_id JOIN finance_agreements g ON g.id=i.agreement_id WHERE l.payment_id=p.id AND g.source_id=$3))`
+        + (status === "open" ? " AND t.settled_at IS NULL AND v.payment_id IS NULL" : status === "settled" ? " AND t.settled_at IS NOT NULL" : status === "reversed" ? " AND v.payment_id IS NOT NULL" : "");
       const count = (await client.query(`SELECT count(*)::int AS total FROM (${cardQuery} WHERE ${clauses}) x`, values)).rows[0].total;
       const rows = (await client.query(`${cardQuery} WHERE ${clauses} ORDER BY r.due,s.created_at,r.card_sale_id,r.number LIMIT $4 OFFSET $5`, [...values, page.limit, page.offset])).rows;
       const months = (await client.query(`SELECT left(r.due,7) AS month,count(*)::int AS count,sum(r.gross_cents::bigint)::text AS gross,sum(r.net_cents::bigint)::text AS net FROM (${cardQuery} WHERE ${clauses}) r GROUP BY 1 ORDER BY 1 LIMIT 60`, values)).rows;
@@ -273,8 +292,8 @@ export async function readFinance(access: FinanceAccess, resource: string, raw: 
     } else if (resource === "payments" || resource === "movements") {
       const payments = resource === "payments", table = payments ? "finance_payments" : "finance_movements", column = payments ? "customer_id" : "account_id", value = payments ? customerId : accountId;
       const count = (await client.query(`SELECT count(*)::int AS total FROM ${table} WHERE ($1::uuid IS NULL OR ${column}=$1)`, [value])).rows[0].total;
-      const rows = (await client.query(`SELECT * FROM ${table} WHERE ($1::uuid IS NULL OR ${column}=$1) ORDER BY at DESC,id DESC LIMIT $2 OFFSET $3`, [value, page.limit, page.offset])).rows;
-      const items = rows.map((row) => payments ? dto(projectFinance("payment", row)) : { id: row.id, accountId: row.account_id, paymentId: row.payment_id, cardReceivableId: row.card_receivable_id ?? null, shiftId: row.shift_id, amountCents: cents(row.amount_cents), at: row.at.toISOString() });
+      const rows = (await client.query(payments ? `${paymentQuery} WHERE ($1::uuid IS NULL OR p.customer_id=$1) ORDER BY p.at DESC,p.id DESC LIMIT $2 OFFSET $3` : `SELECT * FROM ${table} WHERE ($1::uuid IS NULL OR ${column}=$1) ORDER BY at DESC,id DESC LIMIT $2 OFFSET $3`, [value, page.limit, page.offset])).rows;
+      const items = rows.map((row) => payments ? dto(projectFinance("payment", row)) : { id: row.id, accountId: row.account_id, paymentId: row.payment_id, cardReceivableId: row.card_receivable_id ?? null, reversalOf: row.reversal_of ?? null, shiftId: row.shift_id, amountCents: integer(Number(row.amount_cents), -Number.MAX_SAFE_INTEGER), at: row.at.toISOString() });
       result = { items, total: count, ...page };
     } else if (resource.startsWith("payments/")) result = { payment: dto(await financeEntity(client, "payment", resource.slice(9))) };
     else throw notFound();
