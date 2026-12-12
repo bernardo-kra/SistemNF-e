@@ -355,3 +355,13 @@ Testes antes do código: `server/test/card-fees.test.ts` FEE01–03, LOT01–02 
 - UI: botões Sangria, Suprimento e Transferir em "Contas e caixas".
 
 Testes antes do código: `server/test/finance-adjustments.test.ts` ADJ01–05 (4 falharam; ADJ04 negativo já passava pela recusa de comando desconhecido), agora 5/5, com finance/reversal 45/45 juntos. UI ADJ-UI01; rodada de tela financeira 44/44.
+
+## MIX — pagamento misto na mesma venda — 12/12/2026
+
+**Estado: implementado e verificado localmente; não publicado.**
+
+- `sale.checkout` aceita `payments` (1 a 5 meios: dinheiro, Pix, transferência ou cartão) no lugar de `payment`; os dois juntos são recusados. A soma tem de ser exatamente a entrada declarada; cada meio vira um recebimento com recibo próprio, todos alocados à entrada, na mesma transação (qualquer meio inválido cancela a venda inteira). Retorna `checkoutPaymentId` (primeiro) e `checkoutPaymentIds`.
+- Com entrada parcial, o restante continua no crediário (ex.: R$ 1.500 Pix + R$ 500 TED de entrada e R$ 500 para o mês seguinte).
+- UI: "Adicionar outro meio de pagamento" na venda; o meio 1 fica com o restante e a venda só conclui quando a soma fecha.
+
+Testes antes do código: `server/test/finance-mixed.test.ts` MIX01–03 (2 falharam; MIX03 negativo já passava porque `payments` era chave desconhecida), agora 3/3. UI MIX-UI01; rodada de tela financeira 58/58. Suíte do servidor 412/423: as mesmas 10 falhas anteriores ao trabalho e `administration.test.ts` com falha só no nível do arquivo na rodada completa, que passou 15/15 isolado.

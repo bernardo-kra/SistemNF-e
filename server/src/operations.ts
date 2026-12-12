@@ -192,21 +192,25 @@ function orderTechnician(domain: Domain, id: unknown) {
 async function apply(client: PoolClient, domain: Domain, type: string, data: Body): Promise<ResultRow> {
   const access = domain.access;
   if (type === "sale.checkout") {
-    allowedKeys(data, ["customerId", "items", "deliver", "terms", "payment"]);
+    allowedKeys(data, ["customerId", "items", "deliver", "terms", "payment", "payments"]);
     if (typeof data.deliver !== "boolean") throw invalidInput();
     const sale = await apply(client, domain, "sale.confirm", { customerId: data.customerId, items: data.items }) as RecordRow;
     const agreement = await createAgreement(client, access, domain.now, { id: sale.id, type: "sale", number: sale.body.number, customerId: sale.body.customerId, customerName: sale.body.customerName, amountCents: sale.body.totalCents }, data.terms);
-    let payment: FinanceRecord | undefined;
-    if (data.payment !== undefined) {
-      const input = inputRecord(data.payment), terms = inputRecord(data.terms);
-      allowedKeys(input, ["amountCents", "method", "accountId", "shiftId", "reference", "creditConfirmed", "tenderedCents", "card"]);
-      if (input.amountCents !== terms.downPaymentCents || !input.amountCents) throw invalidInput("O recebimento deve corresponder à entrada.");
+    // Um meio (payment) ou vários meios na mesma confirmação (payments); a soma é sempre a entrada declarada.
+    if (data.payment !== undefined && data.payments !== undefined) throw invalidInput();
+    const inputs = data.payments !== undefined ? data.payments : data.payment !== undefined ? [data.payment] : [];
+    if (!Array.isArray(inputs) || (data.payments !== undefined && (!inputs.length || inputs.length > 5))) throw invalidInput("Use de 1 a 5 meios de pagamento.");
+    const received: FinanceRecord[] = [];
+    if (inputs.length) {
+      const terms = inputRecord(data.terms), lines = inputs.map((raw: unknown) => { const input = inputRecord(raw); allowedKeys(input, ["amountCents", "method", "accountId", "shiftId", "reference", "creditConfirmed", "tenderedCents", "card"]); return input; });
+      if (!lines.every((input) => Number.isSafeInteger(input.amountCents) && (input.amountCents as number) > 0) || lines.reduce((sum, input) => sum + (input.amountCents as number), 0) !== terms.downPaymentCents) throw invalidInput("O recebimento deve corresponder à entrada.");
       const down = (await client.query("SELECT id FROM finance_installments WHERE agreement_id=$1 AND kind='down_payment'", [agreement.id])).rows[0];
       if (!down) throw invalidInput();
-      payment = await receivePayment(client, access, domain.now, { ...input, customerId: sale.body.customerId, allocations: [{ installmentId: down.id, amountCents: input.amountCents }] });
+      for (const input of lines) received.push(await receivePayment(client, access, domain.now, { ...input, customerId: sale.body.customerId, allocations: [{ installmentId: down.id, amountCents: input.amountCents }] }));
     }
+    const payment = received[0];
     if (data.deliver) for (const item of sale.body.items) domain.move(item.productId, -item.quantity, -item.quantity, "Venda com entrega imediata");
-    return domain.put("sale", { ...sale.body, status: data.deliver ? "delivered" : "confirmed", financeStatus: "integrated", agreementId: agreement.id, ...(payment ? { checkoutPaymentId: payment.id } : {}) }, sale);
+    return domain.put("sale", { ...sale.body, status: data.deliver ? "delivered" : "confirmed", financeStatus: "integrated", agreementId: agreement.id, ...(payment ? { checkoutPaymentId: payment.id } : {}), ...(received.length > 1 ? { checkoutPaymentIds: received.map((row) => row.id) } : {}) }, sale);
   }
   if (type === "agreement.create") {
     allowedKeys(data, ["sourceType", "sourceId", "sourceVersion", "downPaymentCents", "downPaymentDue", "installmentCount", "firstDue", "installmentDueDates"]);
@@ -370,7 +374,7 @@ export async function executeOperation(access: OperationAccess, raw: unknown) {
   const input = inputRecord(raw); allowedKeys(input, ["requestId", "type", "data"]);
   const requestId = requireUuid(input.requestId), type = text(input.type, 40), data = inputRecord(input.data);
   const permission = commandPermissions[type]; if (!permission) throw invalidInput(); need(access, permission);
-  if (type === "sale.checkout") { need(access, "finance.agreements.create"); if (data.deliver === true) need(access, "sales.deliver"); if (data.payment !== undefined) need(access, "finance.receive"); }
+  if (type === "sale.checkout") { need(access, "finance.agreements.create"); if (data.deliver === true) need(access, "sales.deliver"); if (data.payment !== undefined || data.payments !== undefined) need(access, "finance.receive"); }
   if (type === "order.advance" && data.technicianId !== undefined) need(access, "orders.update");
   // Revalidate discount authority before replay; an old request is not a lasting grant.
   if (["sale.confirm", "sale.checkout"].includes(type) && Array.isArray(data.items)) {
