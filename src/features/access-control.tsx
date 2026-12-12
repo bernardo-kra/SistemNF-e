@@ -160,7 +160,7 @@ function MemberEditor({ tenant, member, options, onClose, onSaved, onUnauthorize
       "fiscal.simulate": ["fiscal.read", "orders.read"],
       "orders.read": ["customers.read"], "orders.create": ["orders.read"], "orders.update": ["orders.read"], "orders.advance": ["orders.read"], "orders.deliver": ["orders.read"],
       "purchases.read": ["products.read", "products.cost.read"], "purchases.import": ["purchases.read"], "purchases.receive": ["purchases.read", "stock.receive"],
-      "finance.agreements.create": ["finance.read", "customers.read"], "finance.receive": ["finance.read", "customers.read"], "finance.accounts.manage": ["finance.read"], "finance.cash.manage": ["finance.read"],
+      "finance.agreements.create": ["finance.read", "customers.read"], "finance.receive": ["finance.read", "customers.read"], "finance.accounts.manage": ["finance.read"], "finance.cash.manage": ["finance.read"], "finance.reverse": ["finance.read", "finance.receive"],
     };
     const enable = (permission: string) => { next[permission] = true; for (const dependency of dependencies[permission] ?? []) enable(dependency); };
     if (checked) enable(id);
