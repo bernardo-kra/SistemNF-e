@@ -25,3 +25,28 @@ export function planInstallments(principal, terms, today) {
   }
   return rows;
 }
+// Mesmo calendário mensal das parcelas: dia âncora preservado, último dia válido quando o mês é menor.
+export function monthlyDates(first, count) {
+  const [year, month, day] = civilDate(first).split('-').map(Number), dates = [];
+  for (let i = 0; i < count; i++) {
+    const target = new Date(Date.UTC(year, month - 1 + i, 1, 12)), last = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0, 12)).getUTCDate();
+    target.setUTCDate(Math.min(day, last)); dates.push(target.toISOString().slice(0, 10));
+  }
+  return dates;
+}
+export function addDays(day, days) { const date = new Date(`${civilDate(day)}T12:00:00Z`); date.setUTCDate(date.getUTCDate() + days); return date.toISOString().slice(0, 10); }
+// Prazo usual das adquirentes: débito D+1 e crédito D+30 na primeira parcela; o operador pode alterar.
+export function defaultCardFirstDue(type, today) { return addDays(today, type === 'debit' ? 1 : 30); }
+// Recebíveis da maquininha: bruto e líquido rateados como as parcelas (centavo restante nas primeiras).
+export function planCardReceivables(card, amountCents, today) {
+  const integer = (value, min, max) => { if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error('Confira os valores do cartão.'); return value; };
+  if (card === null || typeof card !== 'object' || Array.isArray(card)) throw new Error('Informe os dados do cartão.');
+  if (Object.keys(card).some((key) => !['type', 'installments', 'grossCents', 'netCents', 'firstDue'].includes(key))) throw new Error('Confira os dados do cartão.');
+  if (card.type !== 'credit' && card.type !== 'debit') throw new Error('Escolha crédito ou débito.');
+  const count = integer(card.installments, 1, card.type === 'debit' ? 1 : 24), gross = integer(card.grossCents, Math.max(amountCents, count), Number.MAX_SAFE_INTEGER), net = integer(card.netCents, count, gross);
+  const dates = monthlyDates(card.firstDue === undefined ? defaultCardFirstDue(card.type, today) : civilDate(card.firstDue), count);
+  const split = (total) => Array.from({ length: count }, (_, i) => Math.floor(total / count) + (i < total % count ? 1 : 0));
+  const grossRows = split(gross), netRows = split(net);
+  return { type: card.type, installments: count, grossCents: gross, netCents: net, feeCents: gross - net,
+    rows: dates.map((due, i) => ({ number: i + 1, count, grossCents: grossRows[i], netCents: netRows[i], feeCents: grossRows[i] - netRows[i], due })) };
+}

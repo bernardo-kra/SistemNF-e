@@ -2,3 +2,9 @@ export type AgreementTerms = { downPaymentCents: number; downPaymentDue?: string
 export type PlannedInstallment = { kind: "down_payment" | "installment"; number: number; count: number; amountCents: number; due: string };
 export function civilDate(value: unknown): string;
 export function planInstallments(principal: number, terms: AgreementTerms, today: string): PlannedInstallment[];
+export type CardInput = { type: "credit" | "debit"; installments: number; grossCents: number; netCents: number; firstDue?: string };
+export type CardPlan = { type: "credit" | "debit"; installments: number; grossCents: number; netCents: number; feeCents: number; rows: { number: number; count: number; grossCents: number; netCents: number; feeCents: number; due: string }[] };
+export function monthlyDates(first: string, count: number): string[];
+export function addDays(day: string, days: number): string;
+export function defaultCardFirstDue(type: "credit" | "debit", today: string): string;
+export function planCardReceivables(card: unknown, amountCents: number, today: string): CardPlan;

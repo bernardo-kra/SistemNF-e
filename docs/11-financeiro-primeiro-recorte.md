@@ -310,3 +310,58 @@ O QA também realizou uma inspeção independente em Chrome, fora do spec: Tab e
 Evidências da abertura, com dados fictícios: [computador — 1440 × 1000](evidencias/financeiro-abertura-caixa.png) e [celular — 390 × 844](evidencias/financeiro-abertura-caixa-mobile.png).
 
 **Parecer final do QA: Aprovado no escopo verificado da simulação local.** **Revisor: Aprovado no escopo de revisão estática**, sem bloqueio aberto no diff final; não executou os testes. O coordenador integrou documentação e build. As capturas e jornadas novas foram verificadas com o servidor de desenvolvimento; o build gera o artefato estático, sem nova publicação ou declaração de integração real. Permanecem os limites de persistência local, ausência de identidade real e de verificação entre abas/servidor já descritos neste documento.
+
+## CARD/CRED — cartão com recebíveis mensais e aba Crediário — 12/12/2026
+
+**Estado: implementado e verificado localmente; não publicado.** Pedido do usuário em 12/12/2026: venda parcelada no cartão deve mostrar o valor a receber por mês, com valor cobrado na maquininha e valor líquido para calcular a taxa; venda com entrada e saldo em fiado fica em aba própria, ativa até quitar.
+
+- Meio `card` em `payment.receive` e no recebimento da entrada do `sale.checkout`, com `card {type: credit|debit, installments 1–24 (débito 1), grossCents ≥ valor aplicado, netCents ≤ grossCents, firstDue?}`. Primeiro recebimento padrão: débito D+1, crédito D+30; parcelas seguintes no mesmo dia dos meses seguintes. Bruto e líquido rateados com o centavo restante nas primeiras parcelas (`planCardReceivables` em `shared/finance-planner.mjs`).
+- O cliente fica quitado na hora; nenhuma entrada na conta até `card.settle {receivableId}`, que lança o líquido da parcela na conta banco escolhida, uma única vez (idempotente por `requestId`, segunda baixa 409).
+- Migração `tenant_013`: `finance_card_sales`, `finance_card_receivables`, `finance_card_settlements` imutáveis; `finance_movements` passa a aceitar origem em pagamento **ou** recebível de cartão.
+- Leituras: `finance/card-receivables?status=open|settled|all&customerId&accountId&saleId` com resumo `months` (bruto, taxa, líquido por mês) e `finance/agreements?status=active|overdue|settled|all&q&customerId` (crediário por venda/OS).
+- UI: opção "Cartão (maquininha)" no meio de pagamento com prévia da taxa e das parcelas; abas Clientes, Crediário e Cartões a receber no Financeiro; recibo mostra bruto, taxa e líquido; relatório de recebimentos reconhece Cartão.
+
+Testes antes do código: `server/test/card-crediario.test.ts` (CARD01–05, CRED01–03) falharam 8/8 antes das fontes e passam 8/8. Correção justificada de oráculo: CARD04 contava recebíveis de toda a empresa de teste, compartilhada entre cenários; passou a filtrar pelo cliente do cenário. `receipt-reports.test.ts` usava `method=card` como exemplo de meio inexistente; passou a usar `cheque`, pois cartão agora existe. Suíte do servidor: 394/405; as 10 falhas restantes (ACC-02, BR09, SIM01–07, NEON01) também falham no `main` sem estas mudanças neste ambiente, e `infrastructure.test.ts` passou 4/4 isolado. Playwright financeiro (finance-live, order-receive, cash-opening, receipt-reports): 48/48. Sem integração com adquirente, antecipação ou conciliação por arquivo.
+
+## REV — estorno de recebimento — 12/12/2026
+
+**Estado: implementado e verificado localmente; não publicado.** Fase 1 do planejamento de desenvolvimento aprovado pelo usuário em 12/12/2026.
+
+- Comando `payment.reverse {paymentId, reason}` com direito novo `finance.reverse` (depende de `finance.read` e `finance.receive`; dono recebe por padrão, funcionário só por concessão). Motivo de 3 a 300 caracteres.
+- Nada é apagado: `finance_reversals` (migração `tenant_014`) registra o evento; a view `finance_effective_allocations` ignora alocações de pagamentos estornados, então as parcelas voltam a ficar abertas em extrato, visão geral, crediário, OS e recebimento seguinte. Relatório de recebimentos não conta pagamentos estornados; relatório de parcelas por data-base só desconta estornos feitos até a data.
+- Conta: movimento negativo (`reversal_of`) na conta do pagamento. Dinheiro exige o próprio caixa aberto no dia e entra no esperado do turno. Cartão: cancela os recebíveis ainda não baixados (situação `reversed`) e é recusado (409) se alguma parcela já caiu.
+- Replay com o mesmo `requestId` devolve o mesmo resultado; segundo estorno 409. Recibo continua disponível, marcado como estornado.
+- UI: botão "Estornar recebimento" no extrato do cliente (só com o direito), diálogo com motivo e efeito; filtro "Estornados" em Cartões a receber.
+
+Testes antes do código: `server/test/finance-reversal.test.ts` REV01–05 falharam 5/5 e passam 5/5; `tests/finance-card-crediario.spec.ts` (CARD-UI01–03, CRED-UI01, REV-UI01–02) 6/6. Correções justificadas de oráculo: OP16 e a lista de direitos financeiros de `accounts.test.ts` passaram a incluir `finance.reverse`. ACC-02 continua falhando por motivo anterior (falta `fiscal.simulate` no oráculo), registrado para a Fase 5.
+
+## FEE/LOT — taxas da maquininha e baixa de cartão em lote — 12/12/2026
+
+**Estado: implementado e verificado localmente; não publicado.**
+
+- `cardFee.set {machine, type, minInstallments, maxInstallments, feeBps, firstDueDays, active?}` (direito `finance.accounts.manage`), migração `tenant_015`. Cada alteração é linha nova imutável; vale a mais recente por maquininha + modalidade + faixa; `active:false` remove da lista sem apagar histórico. Leitura `finance/card-fees`.
+- Na venda, escolher a maquininha calcula o líquido (bruto − bruto × taxa, arredondado ao centavo) e o primeiro repasse (hoje + dias). O operador ainda pode corrigir pelo comprovante; o servidor continua gravando o líquido informado.
+- `card.settle` aceita `receivableIds` (1 a 100, sem repetição); qualquer parcela já baixada ou estornada cancela o lote inteiro. Diferença entre depósito e previsto fica para a conciliação por extrato (Fase 4).
+
+Testes antes do código: `server/test/card-fees.test.ts` FEE01–03, LOT01–02 (4 falharam antes; FEE03 negativo já passava pela recusa de comando desconhecido), agora 5/5. UI: FEE-UI01 e LOT-UI01 em `tests/finance-card-crediario.spec.ts`; rodada financeira de tela 35/35.
+
+## ADJ — sangria, suprimento e transferência entre contas — 12/12/2026
+
+**Estado: implementado e verificado localmente; não publicado.**
+
+- `cash.adjust {accountId, kind: withdrawal|deposit, amountCents, reason}` (direito `finance.cash.manage`) só em caixa físico com o turno aberto pela própria pessoa no dia; sangria não deixa o caixa negativo. Entra no esperado do fechamento.
+- `account.transfer {fromAccountId, toAccountId, amountCents, reason}` (direito `finance.accounts.manage`): dois movimentos do mesmo valor; conta de origem precisa de saldo; caixa físico envolvido exige o turno aberto da pessoa.
+- Migração `tenant_016`: `finance_adjustments` imutável; `finance_movements.adjustment_id` com regra de sinal (estorno sempre negativo; pagamento e cartão sempre positivos; ajuste nos dois sentidos).
+- UI: botões Sangria, Suprimento e Transferir em "Contas e caixas".
+
+Testes antes do código: `server/test/finance-adjustments.test.ts` ADJ01–05 (4 falharam; ADJ04 negativo já passava pela recusa de comando desconhecido), agora 5/5, com finance/reversal 45/45 juntos. UI ADJ-UI01; rodada de tela financeira 44/44.
+
+## MIX — pagamento misto na mesma venda — 12/12/2026
+
+**Estado: implementado e verificado localmente; não publicado.**
+
+- `sale.checkout` aceita `payments` (1 a 5 meios: dinheiro, Pix, transferência ou cartão) no lugar de `payment`; os dois juntos são recusados. A soma tem de ser exatamente a entrada declarada; cada meio vira um recebimento com recibo próprio, todos alocados à entrada, na mesma transação (qualquer meio inválido cancela a venda inteira). Retorna `checkoutPaymentId` (primeiro) e `checkoutPaymentIds`.
+- Com entrada parcial, o restante continua no crediário (ex.: R$ 1.500 Pix + R$ 500 TED de entrada e R$ 500 para o mês seguinte).
+- UI: "Adicionar outro meio de pagamento" na venda; o meio 1 fica com o restante e a venda só conclui quando a soma fecha.
+
+Testes antes do código: `server/test/finance-mixed.test.ts` MIX01–03 (2 falharam; MIX03 negativo já passava porque `payments` era chave desconhecida), agora 3/3. UI MIX-UI01; rodada de tela financeira 58/58. Suíte do servidor 412/423: as mesmas 10 falhas anteriores ao trabalho e `administration.test.ts` com falha só no nível do arquivo na rodada completa, que passou 15/15 isolado.

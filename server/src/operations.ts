@@ -192,21 +192,25 @@ function orderTechnician(domain: Domain, id: unknown) {
 async function apply(client: PoolClient, domain: Domain, type: string, data: Body): Promise<ResultRow> {
   const access = domain.access;
   if (type === "sale.checkout") {
-    allowedKeys(data, ["customerId", "items", "deliver", "terms", "payment"]);
+    allowedKeys(data, ["customerId", "items", "deliver", "terms", "payment", "payments"]);
     if (typeof data.deliver !== "boolean") throw invalidInput();
     const sale = await apply(client, domain, "sale.confirm", { customerId: data.customerId, items: data.items }) as RecordRow;
     const agreement = await createAgreement(client, access, domain.now, { id: sale.id, type: "sale", number: sale.body.number, customerId: sale.body.customerId, customerName: sale.body.customerName, amountCents: sale.body.totalCents }, data.terms);
-    let payment: FinanceRecord | undefined;
-    if (data.payment !== undefined) {
-      const input = inputRecord(data.payment), terms = inputRecord(data.terms);
-      allowedKeys(input, ["amountCents", "method", "accountId", "shiftId", "reference", "creditConfirmed", "tenderedCents"]);
-      if (input.amountCents !== terms.downPaymentCents || !input.amountCents) throw invalidInput("O recebimento deve corresponder à entrada.");
+    // Um meio (payment) ou vários meios na mesma confirmação (payments); a soma é sempre a entrada declarada.
+    if (data.payment !== undefined && data.payments !== undefined) throw invalidInput();
+    const inputs = data.payments !== undefined ? data.payments : data.payment !== undefined ? [data.payment] : [];
+    if (!Array.isArray(inputs) || (data.payments !== undefined && (!inputs.length || inputs.length > 5))) throw invalidInput("Use de 1 a 5 meios de pagamento.");
+    const received: FinanceRecord[] = [];
+    if (inputs.length) {
+      const terms = inputRecord(data.terms), lines = inputs.map((raw: unknown) => { const input = inputRecord(raw); allowedKeys(input, ["amountCents", "method", "accountId", "shiftId", "reference", "creditConfirmed", "tenderedCents", "card"]); return input; });
+      if (!lines.every((input) => Number.isSafeInteger(input.amountCents) && (input.amountCents as number) > 0) || lines.reduce((sum, input) => sum + (input.amountCents as number), 0) !== terms.downPaymentCents) throw invalidInput("O recebimento deve corresponder à entrada.");
       const down = (await client.query("SELECT id FROM finance_installments WHERE agreement_id=$1 AND kind='down_payment'", [agreement.id])).rows[0];
       if (!down) throw invalidInput();
-      payment = await receivePayment(client, access, domain.now, { ...input, customerId: sale.body.customerId, allocations: [{ installmentId: down.id, amountCents: input.amountCents }] });
+      for (const input of lines) received.push(await receivePayment(client, access, domain.now, { ...input, customerId: sale.body.customerId, allocations: [{ installmentId: down.id, amountCents: input.amountCents }] }));
     }
+    const payment = received[0];
     if (data.deliver) for (const item of sale.body.items) domain.move(item.productId, -item.quantity, -item.quantity, "Venda com entrega imediata");
-    return domain.put("sale", { ...sale.body, status: data.deliver ? "delivered" : "confirmed", financeStatus: "integrated", agreementId: agreement.id, ...(payment ? { checkoutPaymentId: payment.id } : {}) }, sale);
+    return domain.put("sale", { ...sale.body, status: data.deliver ? "delivered" : "confirmed", financeStatus: "integrated", agreementId: agreement.id, ...(payment ? { checkoutPaymentId: payment.id } : {}), ...(received.length > 1 ? { checkoutPaymentIds: received.map((row) => row.id) } : {}) }, sale);
   }
   if (type === "agreement.create") {
     allowedKeys(data, ["sourceType", "sourceId", "sourceVersion", "downPaymentCents", "downPaymentDue", "installmentCount", "firstDue", "installmentDueDates"]);
@@ -370,7 +374,7 @@ export async function executeOperation(access: OperationAccess, raw: unknown) {
   const input = inputRecord(raw); allowedKeys(input, ["requestId", "type", "data"]);
   const requestId = requireUuid(input.requestId), type = text(input.type, 40), data = inputRecord(input.data);
   const permission = commandPermissions[type]; if (!permission) throw invalidInput(); need(access, permission);
-  if (type === "sale.checkout") { need(access, "finance.agreements.create"); if (data.deliver === true) need(access, "sales.deliver"); if (data.payment !== undefined) need(access, "finance.receive"); }
+  if (type === "sale.checkout") { need(access, "finance.agreements.create"); if (data.deliver === true) need(access, "sales.deliver"); if (data.payment !== undefined || data.payments !== undefined) need(access, "finance.receive"); }
   if (type === "order.advance" && data.technicianId !== undefined) need(access, "orders.update");
   // Revalidate discount authority before replay; an old request is not a lasting grant.
   if (["sale.confirm", "sale.checkout"].includes(type) && Array.isArray(data.items)) {
@@ -460,7 +464,7 @@ export async function listOperations(access: OperationAccess, resource: string, 
     const balances = selected.rows.filter((row) => row.entity_type === "product").map((row) => ({ product_id: row.id, physical: Number(row.physical ?? 0), reserved: Number(row.reserved ?? 0), version: row.balance_version ?? 0, updated_at: row.balance_updated_at, updated_by: row.balance_updated_by }));
     const domain = new Domain(access, empty.now, selected.rows, balances);
     const agreementIds = access.permissions.includes("finance.read") ? selected.rows.filter((row) => row.body.agreementId).map((row) => row.body.agreementId) : [];
-    const summaries = agreementIds.length ? (await client.query("SELECT g.id,g.principal_cents::text AS principal,COALESCE(sum(a.amount_cents),0)::text AS paid FROM finance_agreements g LEFT JOIN finance_installments i ON i.agreement_id=g.id LEFT JOIN finance_allocations a ON a.installment_id=i.id WHERE g.id=ANY($1::uuid[]) GROUP BY g.id", [agreementIds])).rows : [];
+    const summaries = agreementIds.length ? (await client.query("SELECT g.id,g.principal_cents::text AS principal,COALESCE(sum(a.amount_cents),0)::text AS paid FROM finance_agreements g LEFT JOIN finance_installments i ON i.agreement_id=g.id LEFT JOIN finance_effective_allocations a ON a.installment_id=i.id WHERE g.id=ANY($1::uuid[]) GROUP BY g.id", [agreementIds])).rows : [];
     const financeById = new Map(summaries.map((row) => [row.id, { agreementId: row.id, paidCents: integer(Number(row.paid)), outstandingCents: integer(Number(row.principal) - Number(row.paid)) }]));
     const items = selected.rows.map((row) => {
       if (kind !== "stock") return { ...domain.dto(row), ...(financeById.has(row.body.agreementId) ? { finance: financeById.get(row.body.agreementId) } : {}) };

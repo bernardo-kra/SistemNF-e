@@ -13,7 +13,7 @@ import type { OrderFilters, OrderReport } from "../../shared/order-report";
 import { useWorkspace } from "./workspace-session";
 import styles from "./connected-reports.module.css";
 
-const methods = { cash: "Dinheiro", pix: "Pix", transfer: "Transferência" };
+const methods = { cash: "Dinheiro", pix: "Pix", transfer: "Transferência", card: "Cartão" };
 const statuses = { open: "Em aberto", overdue: "Vencida", paid: "Quitada" };
 const saleStatuses = { confirmed: "Confirmada", delivered: "Entregue" };
 const approvals = { all: "Todas", approved: "Aprovados", pending: "Sem aprovação" };
