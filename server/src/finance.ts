@@ -7,10 +7,10 @@ import type { Permission } from "./permissions.js";
 
 type Json = Record<string, any>;
 export type FinanceAccess = { tenantId: string; actorId: string; actorName?: string; tenantName?: string; pool: Pool; permissions: Permission[] };
-export type FinanceKind = "account" | "shift" | "agreement" | "payment" | "card";
+export type FinanceKind = "account" | "shift" | "agreement" | "payment" | "card" | "cardFee";
 export type FinanceRecord = { entity_type: FinanceKind; id: string; body: Json; version: number; created_at: Date; updated_at: Date; created_by: string; updated_by: string };
-export const financeKinds: readonly string[] = ["account", "shift", "agreement", "payment", "card"];
-export const financeCommands: Record<string, Permission> = { "account.create": "finance.accounts.manage", "shift.open": "finance.cash.manage", "shift.close": "finance.cash.manage", "agreement.create": "finance.agreements.create", "payment.receive": "finance.receive", "card.settle": "finance.receive", "payment.reverse": "finance.reverse" };
+export const financeKinds: readonly string[] = ["account", "shift", "agreement", "payment", "card", "cardFee"];
+export const financeCommands: Record<string, Permission> = { "account.create": "finance.accounts.manage", "shift.open": "finance.cash.manage", "shift.close": "finance.cash.manage", "agreement.create": "finance.agreements.create", "payment.receive": "finance.receive", "card.settle": "finance.receive", "payment.reverse": "finance.reverse", "cardFee.set": "finance.accounts.manage" };
 export function financeNeed(access: FinanceAccess, permission: Permission) { if (!access.permissions.includes(permission)) throw forbidden(); }
 function integer(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): number {
   if (!Number.isSafeInteger(value) || (value as number) < min || (value as number) > max) throw invalidInput("Confira os valores informados.");
@@ -39,7 +39,7 @@ export async function financeEntity(client: PoolClient, kind: string, id: string
     const row = (await client.query(`${cardQuery} WHERE r.id=$1`, [requireUuid(id)])).rows[0]; if (!row) throw notFound();
     return record("card", { id: row.id, created_at: row.created_at, created_by: row.created_by, closed_at: row.settled_at, closed_by: row.settled_by }, cardDto(row));
   }
-  const tables: Record<string, string> = { account: "finance_accounts", shift: "finance_shifts", agreement: "finance_agreements", payment: "finance_payments" };
+  const tables: Record<string, string> = { account: "finance_accounts", shift: "finance_shifts", agreement: "finance_agreements", payment: "finance_payments", cardFee: "finance_card_fees" };
   const table = tables[kind];
   if (!table) throw notFound();
   const row = (await client.query(kind === "payment" ? `${paymentQuery} WHERE p.id=$1` : `SELECT * FROM ${table} WHERE id=$1`, [requireUuid(id)])).rows[0];
@@ -50,6 +50,7 @@ function projectFinance(kind: string, row: Json, balanceCents = 0): FinanceRecor
   if (kind === "account") return record("account", row, { name: row.name, type: row.type, active: row.active, balanceCents }, row.version);
   if (kind === "shift") return record("shift", row, { accountId: row.account_id, status: row.status, openedBy: row.opened_by, openedAt: row.opened_at.toISOString(), openingBalanceCents: cents(row.opening_balance_cents),
     ...(row.closed_at ? { closedAt: row.closed_at.toISOString(), closedBy: row.closed_by, countedCents: cents(row.counted_cents), expectedCents: cents(row.expected_cents), differenceCents: integer(Number(row.difference_cents), -Number.MAX_SAFE_INTEGER) } : {}) }, row.version);
+  if (kind === "cardFee") return record("cardFee", row, cardFeeDto(row));
   if (kind === "agreement") return record("agreement", row, { sourceType: row.source_type, sourceId: row.source_id, sourceLabel: row.source_label, customerId: row.customer_id, customerName: row.customer_name, principalCents: cents(row.principal_cents) });
   const reversal = row.reversal_at ? { reason: row.reversal_reason, at: row.reversal_at.toISOString(), by: row.reversal_by, shiftId: row.reversal_shift ?? null } : null;
   return record("payment", row, { reversal, customerId: row.customer_id, accountId: row.account_id, shiftId: row.shift_id, amountCents: cents(row.amount_cents), method: row.method, reference: row.reference, at: row.at.toISOString(), actorId: row.actor_id, receipt: row.receipt, allocations: row.receipt.allocations }, reversal ? 2 : 1);
@@ -75,6 +76,9 @@ export async function createAgreement(client: PoolClient, access: FinanceAccess,
   const batch = rows.map((row) => ({ id: randomUUID(), agreement_id: id, kind: row.kind, number: row.number, count: row.count, amount_cents: row.amountCents, due: row.due, created_at: now.toISOString() }));
   await client.query("INSERT INTO finance_installments SELECT id,agreement_id,kind,number,count,amount_cents,due,created_at FROM jsonb_to_recordset($1::jsonb) AS x(id uuid,agreement_id uuid,kind text,number integer,count integer,amount_cents bigint,due date,created_at timestamptz)", [JSON.stringify(batch)]);
   const result = await financeEntity(client, "agreement", id); await audit(client, access, result, "agreement.create", now); return result;
+}
+function cardFeeDto(row: Json) {
+  return { machine: row.machine, type: row.card_type, minInstallments: row.min_installments, maxInstallments: row.max_installments, active: row.active, feeBps: row.fee_bps, firstDueDays: row.first_due_days };
 }
 const paymentQuery = `SELECT p.*,v.reason AS reversal_reason,v.at AS reversal_at,v.actor_id AS reversal_by,v.shift_id AS reversal_shift FROM finance_payments p LEFT JOIN finance_reversals v ON v.payment_id=p.id`;
 const cardQuery = `SELECT r.id,r.card_sale_id,r.number,r.count,r.gross_cents::text,r.net_cents::text,r.due::text,
@@ -190,14 +194,36 @@ export async function applyFinance(client: PoolClient, access: FinanceAccess, no
     const result = await financeEntity(client, "payment", id); await audit(client, access, result, type, now, { status: "received" }); return result;
   }
   if (type === "card.settle") {
-    financeNeed(access, "finance.receive"); allowedKeys(data, ["receivableId"]); const id = requireUuid(data.receivableId);
-    const row = (await client.query(`${cardQuery} WHERE r.id=$1`, [id])).rows[0]; if (!row) throw notFound(); if (row.settled_at || row.reversed_at) throw conflict();
-    const account = (await client.query("SELECT active FROM finance_accounts WHERE id=$1", [row.account_id])).rows[0]; if (!account?.active) throw conflict();
-    const amount = cents(row.net_cents); integer(await accountBalance(client, row.account_id) + amount);
-    const movementId = randomUUID();
-    await client.query("INSERT INTO finance_movements(id,account_id,card_receivable_id,amount_cents,at) VALUES($1,$2,$3,$4,$5)", [movementId, row.account_id, id, amount, now]);
-    await client.query("INSERT INTO finance_card_settlements(receivable_id,movement_id,settled_at,settled_by) VALUES($1,$2,$3,$4)", [id, movementId, now, access.actorId]);
-    const result = await financeEntity(client, "card", id); await audit(client, access, result, type, now, { status: "open" }); return result;
+    // Uma parcela ou um lote (ex.: tudo o que caiu no dia); qualquer falha cancela o lote inteiro.
+    financeNeed(access, "finance.receive"); allowedKeys(data, ["receivableId", "receivableIds"]);
+    if ((data.receivableId === undefined) === (data.receivableIds === undefined)) throw invalidInput();
+    const raw = data.receivableIds === undefined ? [data.receivableId] : data.receivableIds;
+    if (!Array.isArray(raw) || !raw.length || raw.length > 100) throw invalidInput("Baixe de 1 a 100 parcelas por vez.");
+    const ids = raw.map((value) => requireUuid(value)); if (new Set(ids).size !== ids.length) throw invalidInput();
+    const rows = (await client.query(`${cardQuery} WHERE r.id=ANY($1::uuid[])`, [ids])).rows; if (rows.length !== ids.length) throw notFound();
+    let first: FinanceRecord | undefined;
+    for (const id of ids) {
+      const row = rows.find((entry) => entry.id === id)!; if (row.settled_at || row.reversed_at) throw conflict();
+      const account = (await client.query("SELECT active FROM finance_accounts WHERE id=$1", [row.account_id])).rows[0]; if (!account?.active) throw conflict();
+      const amount = cents(row.net_cents); integer(await accountBalance(client, row.account_id) + amount);
+      const movementId = randomUUID();
+      await client.query("INSERT INTO finance_movements(id,account_id,card_receivable_id,amount_cents,at) VALUES($1,$2,$3,$4,$5)", [movementId, row.account_id, id, amount, now]);
+      await client.query("INSERT INTO finance_card_settlements(receivable_id,movement_id,settled_at,settled_by) VALUES($1,$2,$3,$4)", [id, movementId, now, access.actorId]);
+      const result = await financeEntity(client, "card", id); await audit(client, access, result, type, now, { status: "open" }); first ??= result;
+    }
+    return first!;
+  }
+  if (type === "cardFee.set") {
+    // Cada alteração é uma linha nova; a mais recente da mesma maquininha, modalidade e faixa vale.
+    allowedKeys(data, ["machine", "type", "minInstallments", "maxInstallments", "feeBps", "firstDueDays", "active"]);
+    const machine = text(data.machine, 80), active = data.active === undefined ? true : data.active;
+    if (data.type !== "credit" && data.type !== "debit") throw invalidInput(); if (typeof active !== "boolean") throw invalidInput();
+    const min = integer(data.minInstallments, 1, 24), max = integer(data.maxInstallments, min, data.type === "debit" ? 1 : 24);
+    const fee = active ? integer(data.feeBps, 0, 10000) : null, days = active ? integer(data.firstDueDays, 0, 120) : null;
+    if (!active && (data.feeBps !== undefined || data.firstDueDays !== undefined)) throw invalidInput();
+    const id = randomUUID();
+    await client.query("INSERT INTO finance_card_fees(id,machine,card_type,min_installments,max_installments,active,fee_bps,first_due_days,created_at,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [id, machine, data.type, min, max, active, fee, days, now, access.actorId]);
+    const result = await financeEntity(client, "cardFee", id); await audit(client, access, result, type, now); return result;
   }
   if (type === "account.create") {
     allowedKeys(data, ["name", "type"]); const name = text(data.name, 120); if (!["cash", "bank"].includes(data.type)) throw invalidInput();
@@ -280,6 +306,10 @@ export async function readFinance(access: FinanceAccess, resource: string, raw: 
           principalCents, paidCents, balanceCents, overdueCents, nextDue: row.next_due ?? null, installmentCount: row.installment_count,
           status: balanceCents === 0 ? "settled" : overdueCents > 0 ? "overdue" : "active", createdAt: row.created_at.toISOString() };
       }), total: count, ...page, asOf };
+    } else if (resource === "card-fees") {
+      const rows = (await client.query(`SELECT * FROM (SELECT DISTINCT ON (lower(machine),card_type,min_installments,max_installments) * FROM finance_card_fees
+        ORDER BY lower(machine),card_type,min_installments,max_installments,created_at DESC,id DESC) x WHERE active ORDER BY lower(machine),card_type,min_installments LIMIT 500`)).rows;
+      result = { items: rows.map((row) => ({ id: row.id, ...cardFeeDto(row), createdAt: row.created_at.toISOString() })), total: rows.length, limit: 500, offset: 0 };
     } else if (resource === "card-receivables") {
       const values: unknown[] = [customerId, accountId, saleId];
       const clauses = `($1::uuid IS NULL OR p.customer_id=$1) AND ($2::uuid IS NULL OR s.account_id=$2) AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM finance_effective_allocations l JOIN finance_installments i ON i.id=l.installment_id JOIN finance_agreements g ON g.id=i.agreement_id WHERE l.payment_id=p.id AND g.source_id=$3))`

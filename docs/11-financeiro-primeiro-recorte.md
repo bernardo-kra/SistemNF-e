@@ -334,3 +334,13 @@ Testes antes do código: `server/test/card-crediario.test.ts` (CARD01–05, CRED
 - UI: botão "Estornar recebimento" no extrato do cliente (só com o direito), diálogo com motivo e efeito; filtro "Estornados" em Cartões a receber.
 
 Testes antes do código: `server/test/finance-reversal.test.ts` REV01–05 falharam 5/5 e passam 5/5; `tests/finance-card-crediario.spec.ts` (CARD-UI01–03, CRED-UI01, REV-UI01–02) 6/6. Correções justificadas de oráculo: OP16 e a lista de direitos financeiros de `accounts.test.ts` passaram a incluir `finance.reverse`. ACC-02 continua falhando por motivo anterior (falta `fiscal.simulate` no oráculo), registrado para a Fase 5.
+
+## FEE/LOT — taxas da maquininha e baixa de cartão em lote — 12/12/2026
+
+**Estado: implementado e verificado localmente; não publicado.**
+
+- `cardFee.set {machine, type, minInstallments, maxInstallments, feeBps, firstDueDays, active?}` (direito `finance.accounts.manage`), migração `tenant_015`. Cada alteração é linha nova imutável; vale a mais recente por maquininha + modalidade + faixa; `active:false` remove da lista sem apagar histórico. Leitura `finance/card-fees`.
+- Na venda, escolher a maquininha calcula o líquido (bruto − bruto × taxa, arredondado ao centavo) e o primeiro repasse (hoje + dias). O operador ainda pode corrigir pelo comprovante; o servidor continua gravando o líquido informado.
+- `card.settle` aceita `receivableIds` (1 a 100, sem repetição); qualquer parcela já baixada ou estornada cancela o lote inteiro. Diferença entre depósito e previsto fica para a conciliação por extrato (Fase 4).
+
+Testes antes do código: `server/test/card-fees.test.ts` FEE01–03, LOT01–02 (4 falharam antes; FEE03 negativo já passava pela recusa de comando desconhecido), agora 5/5. UI: FEE-UI01 e LOT-UI01 em `tests/finance-card-crediario.spec.ts`; rodada financeira de tela 35/35.

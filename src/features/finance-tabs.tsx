@@ -58,7 +58,7 @@ export function CrediarioList({ tenant, actorId, rights, onUnauthorized }: { ten
 
 /** Agenda da maquininha: bruto, taxa e líquido por parcela e por mês. */
 export function CardReceivablesList({ tenant, rights, onUnauthorized }: { tenant: string; rights: string[]; onUnauthorized: (error: unknown) => void }) {
-  const [status, setStatus] = useState("open"), [offset, setOffset] = useState(0), [revision, setRevision] = useState(0), [settling, setSettling] = useState<FinanceRow | null>(null);
+  const [status, setStatus] = useState("open"), [offset, setOffset] = useState(0), [revision, setRevision] = useState(0), [settling, setSettling] = useState<FinanceRow[] | null>(null), [selected, setSelected] = useState<string[]>([]);
   const { data, error } = usePage(tenant, `card-receivables?${new URLSearchParams({ status, limit: "25", offset: String(offset) })}`, revision, onUnauthorized);
   const command = useFinanceCommand(tenant, onUnauthorized);
   return <div>
@@ -70,16 +70,45 @@ export function CardReceivablesList({ tenant, rights, onUnauthorized }: { tenant
         {data.months.map((row) => <tr key={row.month}><td>{monthName(row.month)}</td><td>{row.count}</td><td>{money(row.grossCents)}</td><td>{money(row.feeCents)}</td><td><strong>{money(row.netCents)}</strong></td></tr>)}
       </tbody></table></div>}
       <div className={styles.tableWrap}><table className={styles.table} aria-label="Parcelas do cartão"><thead><tr><th>Vencimento</th><th>Cliente</th><th>Origem</th><th>Parcela</th><th>Bruto</th><th>Taxa</th><th>Líquido</th><th>Conta</th><th>Ações</th></tr></thead><tbody>
-        {data.items.map((row) => <tr key={row.id}><td>{brDate(row.due)}</td><td>{row.customerName}</td><td>{row.sourceLabel}</td><td>{row.cardType === "debit" ? "Débito" : `Crédito ${row.number}/${row.count}`}</td><td>{money(row.grossCents)}</td><td>{money(row.feeCents)}</td><td>{money(row.netCents)}</td><td>{row.accountName}</td>
-          <td>{row.status === "settled" ? <span>Recebido em {accessDate(row.settledAt)}</span> : row.status === "reversed" ? <span>Estornado</span> : rights.includes("finance.receive") && <button disabled={command.busy} onClick={() => setSettling(row)}>Marcar como recebido</button>}</td></tr>)}
+        {data.items.map((row) => <tr key={row.id}><td>{row.status === "open" && rights.includes("finance.receive") ? <label><input type="checkbox" aria-label={`Selecionar parcela ${row.number}/${row.count} de ${row.sourceLabel}`} checked={selected.includes(row.id)} onChange={(event) => setSelected((old) => event.target.checked ? [...old, row.id] : old.filter((id) => id !== row.id))} />{brDate(row.due)}</label> : brDate(row.due)}</td><td>{row.customerName}</td><td>{row.sourceLabel}</td><td>{row.cardType === "debit" ? "Débito" : `Crédito ${row.number}/${row.count}`}</td><td>{money(row.grossCents)}</td><td>{money(row.feeCents)}</td><td>{money(row.netCents)}</td><td>{row.accountName}</td>
+          <td>{row.status === "settled" ? <span>Recebido em {accessDate(row.settledAt)}</span> : row.status === "reversed" ? <span>Estornado</span> : rights.includes("finance.receive") && <button disabled={command.busy} onClick={() => setSettling([row])}>Marcar como recebido</button>}</td></tr>)}
       </tbody></table></div>
+      {selected.length > 0 && <button type="button" className="button button-secondary" disabled={command.busy} onClick={() => setSettling(data.items.filter((row) => selected.includes(row.id)))}>Marcar {selected.length} selecionadas como recebidas</button>}
       {!data.items.length && <p className={styles.empty}>Nenhuma parcela de cartão neste filtro.</p>}
       <Pager total={data.total} offset={offset} onOffset={setOffset} noun="parcelas" />
     </>}
     {settling && <div role="dialog" aria-label="Confirmar recebimento do cartão" className={styles.panel}>
-      <p>Confirmar que {money(settling.netCents)} da parcela {settling.number}/{settling.count} ({settling.sourceLabel}) caiu em {settling.accountName}?</p>
+      <p>{settling.length === 1 ? `Confirmar que ${money(settling[0].netCents)} da parcela ${settling[0].number}/${settling[0].count} (${settling[0].sourceLabel}) caiu em ${settling[0].accountName}?` : `Confirmar que ${settling.length} parcelas, total líquido de ${money(settling.reduce((sum, row) => sum + row.netCents, 0))}, caíram nas contas indicadas?`}</p>
       <div className="form-actions"><button type="button" className="button button-secondary" disabled={command.busy} onClick={() => setSettling(null)}>Cancelar</button>
-        <button type="button" className="button button-primary" disabled={command.busy} onClick={() => void command.run("card.settle", { receivableId: settling.id }, () => { setSettling(null); setRevision((value) => value + 1); })}>Confirmar recebimento</button></div>
+        <button type="button" className="button button-primary" disabled={command.busy} onClick={() => void command.run("card.settle", settling.length === 1 ? { receivableId: settling[0].id } : { receivableIds: settling.map((row) => row.id) }, () => { setSettling(null); setSelected([]); setRevision((value) => value + 1); })}>Confirmar recebimento</button></div>
     </div>}
+    {rights.includes("finance.accounts.manage") && <CardFees tenant={tenant} onUnauthorized={onUnauthorized} />}
   </div>;
+}
+
+const pct = (bps: number) => `${(bps / 100).toFixed(2).replace(".", ",")}%`;
+function CardFees({ tenant, onUnauthorized }: { tenant: string; onUnauthorized: (error: unknown) => void }) {
+  const [revision, setRevision] = useState(0), { data, error } = usePage(tenant, "card-fees", revision, onUnauthorized), command = useFinanceCommand(tenant, onUnauthorized);
+  const [machine, setMachine] = useState(""), [type, setType] = useState("credit"), [min, setMin] = useState(1), [max, setMax] = useState(1), [fee, setFee] = useState(""), [days, setDays] = useState(30);
+  function save(event: React.FormEvent) {
+    event.preventDefault();
+    const value = fee.trim().replace(",", "."); if (!/^\d{1,3}(\.\d{1,2})?$/.test(value)) { command.setError("Informe a taxa em %, com até duas casas."); return; }
+    void command.run("cardFee.set", { machine: machine.trim(), type, minInstallments: type === "debit" ? 1 : min, maxInstallments: type === "debit" ? 1 : max, feeBps: Math.round(Number(value) * 100), firstDueDays: days }, () => { setFee(""); setRevision((old) => old + 1); });
+  }
+  return <details><summary>Taxas da maquininha</summary>
+    <p>Cadastre a taxa de cada modalidade para o sistema calcular o líquido na venda. Alterar uma taxa vale para as próximas vendas.</p>
+    {(error || command.error) && <p className={styles.error} role="alert">{error || command.error}</p>}
+    {data && <div className={styles.tableWrap}><table className={styles.table} aria-label="Taxas cadastradas"><thead><tr><th>Maquininha</th><th>Modalidade</th><th>Taxa</th><th>Primeiro repasse</th><th>Ações</th></tr></thead><tbody>
+      {data.items.map((row) => <tr key={row.id}><td>{row.machine}</td><td>{row.type === "debit" ? "Débito" : row.minInstallments === row.maxInstallments ? `Crédito ${row.minInstallments}x` : `Crédito ${row.minInstallments}x a ${row.maxInstallments}x`}</td><td>{pct(row.feeBps)}</td><td>D+{row.firstDueDays}</td>
+        <td><button type="button" disabled={command.busy} onClick={() => void command.run("cardFee.set", { machine: row.machine, type: row.type, minInstallments: row.minInstallments, maxInstallments: row.maxInstallments, active: false }, () => setRevision((old) => old + 1))}>Remover taxa</button></td></tr>)}
+    </tbody></table></div>}
+    <form onSubmit={save}><fieldset className={op.form} disabled={command.busy}>
+      <Field label="Nome da maquininha"><input required maxLength={80} value={machine} onChange={(event) => setMachine(event.target.value)} /></Field>
+      <Field label="Modalidade da taxa"><select aria-label="Modalidade da taxa" value={type} onChange={(event) => { setType(event.target.value); setDays(event.target.value === "debit" ? 1 : 30); }}><option value="credit">Crédito</option><option value="debit">Débito</option></select></Field>
+      {type === "credit" && <><Field label="De (parcelas)"><input type="number" min={1} max={24} value={min} onChange={(event) => setMin(Number(event.target.value))} /></Field><Field label="Até (parcelas)"><input type="number" min={min} max={24} value={max} onChange={(event) => setMax(Number(event.target.value))} /></Field></>}
+      <Field label="Taxa (%)"><input required inputMode="decimal" value={fee} onChange={(event) => setFee(event.target.value)} /></Field>
+      <Field label="Primeiro repasse (dias)"><input type="number" min={0} max={120} value={days} onChange={(event) => setDays(Number(event.target.value))} /></Field>
+      <div className="form-actions"><button type="submit" className="button button-secondary">Salvar taxa</button></div>
+    </fieldset></form>
+  </details>;
 }

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { selectSaleProduct } from "./helpers/product-choice";
 
-// CARD-UI01–03, CRED-UI01 e REV-UI01 definidos antes das telas (12/12/2026). API controlada, sem dados reais.
+// CARD-UI01–03, CRED-UI01, REV-UI01–02, FEE-UI01 e LOT-UI01 definidos antes das telas (12/12/2026). API controlada, sem dados reais.
 const tenantId = "10000000-0000-4000-8000-000000000001";
 const customer = { id: "10000000-0000-4000-8000-000000000010", name: "Cliente cartão QA", type: "Pessoa física", active: true, version: 1 };
 const product = { id: "10000000-0000-4000-8000-000000000020", name: "Notebook QA", sku: "NOTE-QA", salePriceCents: 250000, costCents: 150000, active: true, serialized: false, unit: "UN", version: 1, stock: { physical: 2, reserved: 0, available: 2, version: 1 } };
@@ -31,6 +31,7 @@ async function connected(page: Page, rights = all) {
     else if (path.endsWith("/overview")) body = { ...pageData([{ id: customer.id, customerId: customer.id, customerName: customer.name, outstandingCents: 50000, overdueCents: 0, paidCents: 200000 }]), accounts: [bank], shifts: [], asOf: "2026-12-12" };
     else if (path.endsWith("/agreements")) body = { ...pageData(url.searchParams.get("status") === "settled" ? [] : [agreement]), asOf: "2026-12-12" };
     else if (path.endsWith("/card-receivables")) { const status = url.searchParams.get("status"); const items = cards.filter((row) => status === "all" || row.status === status); body = { ...pageData(items), asOf: "2026-12-12", months: items.map((row) => ({ month: row.due.slice(0, 7), count: 1, grossCents: row.grossCents, feeCents: row.feeCents, netCents: row.netCents })) }; }
+    else if (path.endsWith("/card-fees")) body = pageData([{ id: "fee-qa", machine: "Maquininha QA", type: "credit", minInstallments: 2, maxInstallments: 12, feeBps: 800, firstDueDays: 30, active: true }]);
     else if (path.endsWith("/payments")) body = pageData(payments);
     else if (path.endsWith("/customers")) body = pageData([customer]);
     else if (path.endsWith("/products")) body = pageData([product]);
@@ -129,4 +130,32 @@ test("REV-UI02 sem direito de estorno o botão não aparece", async ({ page }) =
   await page.getByRole("button", { name: "Recebimentos", exact: true }).click();
   await expect(page.getByRole("button", { name: "Abrir recibo REC-QA", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Estornar recebimento", exact: true })).toHaveCount(0);
+});
+
+test("FEE-UI01 maquininha cadastrada preenche o líquido pela taxa da modalidade", async ({ page }) => {
+  await connected(page);
+  await page.goto("/vendas/"); await page.getByRole("button", { name: "Nova venda", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Nova venda", exact: true });
+  await dialog.getByRole("combobox", { name: "Cliente", exact: true }).fill(customer.name); await dialog.getByRole("option", { name: customer.name }).click();
+  await selectSaleProduct(dialog, product.name, 1);
+  await dialog.getByLabel("Condição de pagamento", { exact: true }).selectOption("cash");
+  await dialog.getByLabel("Meio de pagamento", { exact: true }).selectOption("card");
+  await dialog.getByLabel("Parcelas na maquininha", { exact: true }).fill("10");
+  await dialog.getByLabel("Maquininha", { exact: true }).selectOption("Maquininha QA");
+  await expect(dialog.getByLabel("Valor líquido da maquininha", { exact: true })).toHaveValue("2300,00");
+  await expect(dialog).toContainText("Taxa da maquininha: R$ 200,00 (8,00% do valor cobrado)");
+  await dialog.getByLabel("Parcelas na maquininha", { exact: true }).fill("1");
+  await expect(dialog).toContainText("Sem taxa cadastrada para esta modalidade");
+});
+
+test("LOT-UI01 seleção de várias parcelas baixa em um único comando", async ({ page }) => {
+  const api = await connected(page); await openFinance(page);
+  await page.getByRole("tab", { name: "Cartões a receber", exact: true }).click();
+  await page.getByLabel("Selecionar parcela 1/2 de Venda 43", { exact: true }).check();
+  await page.getByLabel("Selecionar parcela 2/2 de Venda 43", { exact: true }).check();
+  await page.getByRole("button", { name: "Marcar 2 selecionadas como recebidas", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Confirmar recebimento do cartão" })).toContainText("R$ 96,00");
+  await page.getByRole("dialog", { name: "Confirmar recebimento do cartão" }).getByRole("button", { name: "Confirmar recebimento", exact: true }).click();
+  await expect.poll(() => api.commands.length).toBe(1);
+  expect(api.commands[0]).toMatchObject({ type: "card.settle", data: { receivableIds: [receivable(1).id, receivable(2).id] } });
 });

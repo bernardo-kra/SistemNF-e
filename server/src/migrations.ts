@@ -445,4 +445,15 @@ export async function migrateTenant(pool: Pool): Promise<void> {
     CREATE VIEW finance_effective_allocations AS SELECT a.* FROM finance_allocations a WHERE NOT EXISTS (SELECT 1 FROM finance_reversals r WHERE r.payment_id=a.payment_id);
     CREATE TRIGGER finance_reversals_immutable BEFORE UPDATE OR DELETE ON finance_reversals FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
   `, "tenant_014");
+  await migrate(pool, "tenant", `
+    CREATE TABLE finance_card_fees (
+      id uuid PRIMARY KEY,machine text NOT NULL CHECK(length(machine) BETWEEN 1 AND 80),card_type text NOT NULL CHECK(card_type IN ('credit','debit')),
+      min_installments integer NOT NULL CHECK(min_installments BETWEEN 1 AND 24),max_installments integer NOT NULL CHECK(max_installments BETWEEN min_installments AND 24),
+      active boolean NOT NULL,fee_bps integer CHECK(fee_bps BETWEEN 0 AND 10000),first_due_days integer CHECK(first_due_days BETWEEN 0 AND 120),
+      created_at timestamptz NOT NULL,created_by text NOT NULL,
+      CHECK(card_type='credit' OR max_installments=1),CHECK(NOT active OR (fee_bps IS NOT NULL AND first_due_days IS NOT NULL))
+    );
+    CREATE INDEX finance_card_fee_rule ON finance_card_fees(lower(machine),card_type,min_installments,max_installments,created_at DESC);
+    CREATE TRIGGER finance_card_fees_immutable BEFORE UPDATE OR DELETE ON finance_card_fees FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
+  `, "tenant_015");
 }
