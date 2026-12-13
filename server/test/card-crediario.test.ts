@@ -139,7 +139,9 @@ test("CRED01 venda com entrada em dinheiro fica ativa no crediário até quitar"
   const active = await get(app, cookie, `agreements?status=active&q=${encodeURIComponent(buyer.name)}`);
   assert.equal(active.total, 1);
   assert.deepEqual({ ...active.items[0], createdAt: undefined, agreementId: undefined }, { createdAt: undefined, agreementId: undefined, sourceType: "sale", sourceId: sale.id, sourceLabel: `Venda ${sale.number}`, customerId: buyer.id, customerName: buyer.name,
-    principalCents: 250000, paidCents: 200000, balanceCents: 50000, overdueCents: 0, nextDue: "2100-01-12", installmentCount: 1, status: "active" });
+    principalCents: 250000, paidCents: 200000, balanceCents: 50000, overdueCents: 0, nextDue: "2100-01-12", installmentCount: 1, status: "active",
+    // Fase 3 (13/12/2026): dias em atraso e telefone para o lembrete passam a fazer parte da linha do crediário.
+    daysOverdue: 0, customerPhone: buyer.phone ?? "" });
   assert.equal(active.items[0].agreementId, sale.agreementId);
   assert.equal((await get(app, cookie, `agreements?status=settled&q=${encodeURIComponent(buyer.name)}`)).total, 0);
   await command(app, cookie, "payment.receive", { customerId: buyer.id, sourceType: "sale", sourceId: sale.id, amountCents: 50000, method: "pix", accountId: bank.id, creditConfirmed: true, reference: "Pix fictício" });

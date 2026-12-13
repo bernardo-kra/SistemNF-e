@@ -18,7 +18,7 @@ export function CheckoutEditor({ tenant, actorId, rights, auxiliary: Auxiliary, 
   const command = useFinanceCommand(tenant, onUnauthorized), overview = useOverview(tenant, onUnauthorized);
   const [products, setProducts] = useState<FinanceRow[]>([]), [selectedCustomer, setSelectedCustomer] = useState<CustomerChoice | null>(null);
   const customerId = selectedCustomer?.id ?? "";
-  const [items, setItems] = useState<Line[]>([{ key: "first", productId: "", quantity: 1 }]), [condition, setCondition] = useState("later"), [due, setDue] = useState(endOfMonth), [firstDue, setFirstDue] = useState(endOfMonth), [down, setDown] = useState("0"), [count, setCount] = useState(1), [deliver, setDeliver] = useState(rights.includes("sales.deliver")), [receive, setReceive] = useState(false), [payment, setPayment] = useState(emptyPayment), [dateOverrides, setDateOverrides] = useState<Record<number, string>>({});
+  const [items, setItems] = useState<Line[]>([{ key: "first", productId: "", quantity: 1 }]), [condition, setCondition] = useState("later"), [due, setDue] = useState(endOfMonth), [firstDue, setFirstDue] = useState(endOfMonth), [down, setDown] = useState("0"), [count, setCount] = useState(1), [deliver, setDeliver] = useState(rights.includes("sales.deliver")), [receive, setReceive] = useState(false), [payment, setPayment] = useState(emptyPayment), [dateOverrides, setDateOverrides] = useState<Record<number, string>>({}), [overLimit, setOverLimit] = useState(false), [credit, setCredit] = useState<FinanceRow | null>(null);
   const [context, setContext] = useState<"customer" | "product" | null>(null), [receipt, setReceipt] = useState<FinanceRow | null>(null), [scan, setScan] = useState(""), [scanning, setScanning] = useState(false), [completed, setCompleted] = useState(false);
   const [catalogFix, setCatalogFix] = useState<{ kind: "price" | "stock"; product: FinanceRow } | null>(null);
   const [extra, setExtra] = useState<{ key: string; amount: string; draft: PaymentDraft }[]>([]);
@@ -38,6 +38,14 @@ export function CheckoutEditor({ tenant, actorId, rights, auxiliary: Auxiliary, 
     if (condition === "installments" && Object.keys(dateOverrides).length) terms.installmentDueDates = natural.filter((row) => row.kind === "installment").map((row, index) => dateOverrides[index] ?? row.due);
     plan = planInstallments(total, terms, liveDay());
   } catch (failure) { previewError = failure instanceof Error ? failure.message : "Confira as condições."; }
+  const financedCents = plan.filter((row) => row.kind === "installment").reduce((sum, row) => sum + row.amountCents, 0);
+  const overCredit = credit?.limitCents != null && credit.openCents + financedCents > credit.limitCents;
+  useEffect(() => {
+    setCredit(null); if (!customerId || !rights.includes("finance.read")) return;
+    const controller = new AbortController();
+    void accessRequest<FinanceRow>(`${financeBasePath(tenant)}/credit?customerId=${encodeURIComponent(customerId)}`, { signal: controller.signal }).then((result) => { if (result.tenantId === tenant && !controller.signal.aborted) setCredit(result); }).catch(() => { /* sem leitura de crédito: o servidor ainda valida o limite */ });
+    return () => controller.abort();
+  }, [tenant, customerId, rights]);
   const shouldReceive = condition === "cash" || (condition === "installments" && receive), amountToReceive = terms?.downPaymentCents ?? 0;
   // Pagamento misto: os meios adicionais têm valor próprio; o primeiro meio fica com o restante da entrada.
   let extraCents = 0, extraError = "";
@@ -64,7 +72,7 @@ export function CheckoutEditor({ tenant, actorId, rights, auxiliary: Auxiliary, 
       setScan(""); requestAnimationFrame(() => reader.current?.focus());
     } catch (failure) { fail(failure); } finally { scanFlight.current = false; if (alive.current) setScanning(false); }
   }
-  return <Modal title="Nova venda" wide onClose={finishOrClose} onCancel={(event) => { if (command.busy) event.preventDefault(); else finishOrClose(); }} onKeyDown={financeTrap}><form onSubmit={(event) => { event.preventDefault(); if (!terms || previewError || !eligible || completed) return; try { void command.run("sale.checkout", { customerId, items: items.map((item) => ({ productId: item.productId, quantity: item.quantity, version: products.find((row) => row.id === item.productId)?.version, ...(item.discount === undefined ? {} : { discountCents: saleLineAmounts(products.find((row) => row.id === item.productId)?.salePriceCents ?? 0, item.quantity, item.discount).discountCents }) })), deliver, terms, ...(shouldReceive ? (extra.length ? { payments: [paymentData(payment, firstAmount, overview.data, actorId), ...extra.map((entry) => paymentData(entry.draft, parseLiveMoney(entry.amount), overview.data, actorId))] } : { payment: paymentData(payment, amountToReceive, overview.data, actorId) }) : {}) }, (sale) => {
+  return <Modal title="Nova venda" wide onClose={finishOrClose} onCancel={(event) => { if (command.busy) event.preventDefault(); else finishOrClose(); }} onKeyDown={financeTrap}><form onSubmit={(event) => { event.preventDefault(); if (!terms || previewError || !eligible || completed) return; try { void command.run("sale.checkout", { customerId, items: items.map((item) => ({ productId: item.productId, quantity: item.quantity, version: products.find((row) => row.id === item.productId)?.version, ...(item.discount === undefined ? {} : { discountCents: saleLineAmounts(products.find((row) => row.id === item.productId)?.salePriceCents ?? 0, item.quantity, item.discount).discountCents }) })), deliver, terms: overLimit && financedCents > 0 ? { ...terms, allowOverLimit: true } : terms, ...(shouldReceive ? (extra.length ? { payments: [paymentData(payment, firstAmount, overview.data, actorId), ...extra.map((entry) => paymentData(entry.draft, parseLiveMoney(entry.amount), overview.data, actorId))] } : { payment: paymentData(payment, amountToReceive, overview.data, actorId) }) : {}) }, (sale) => {
     if (sale.checkoutPaymentIds?.length > 1) { setCompleted(true); onSaved(`Venda concluída com ${sale.checkoutPaymentIds.length} recebimentos. Os recibos estão no extrato do cliente.`); return; }
     if (sale.checkoutPaymentId && rights.includes("finance.read")) { setCompleted(true); void accessRequest<{ tenantId: string; payment: FinanceRow }>(`${financeBasePath(tenant)}/payments/${sale.checkoutPaymentId}`).then((result) => { if (alive.current) { if (result.tenantId !== tenant) throw new AccessError(503); setReceipt(result.payment); } }).catch(() => { if (alive.current) onSaved("Venda concluída. O recibo pode ser consultado no Financeiro."); }); }
     else onSaved("Venda concluída com as condições combinadas.");
@@ -93,6 +101,12 @@ export function CheckoutEditor({ tenant, actorId, rights, auxiliary: Auxiliary, 
         <button type="button" onClick={() => setExtra((old) => old.filter((row) => row.key !== entry.key))}>Remover meio {index + 2}</button></fieldset>)}
       {extra.length < 4 && <button type="button" className="button button-secondary" onClick={() => setExtra((old) => [...old, { key: crypto.randomUUID(), amount: "", draft: { ...emptyPayment(), method: "pix" } }])}>Adicionar outro meio de pagamento</button>}
       {extraError && <p className={styles.note}>{extraError}</p>}</>}
+    {credit && financedCents > 0 && (credit.limitCents != null || credit.daysOverdue > 0) && <div role="status" className={styles.note}>
+      {credit.limitCents != null && <p>Limite de crédito {money(credit.limitCents)} · em aberto {money(credit.openCents)} · a prazo nesta venda {money(financedCents)}</p>}
+      {credit.daysOverdue > 0 && <p>Cliente com {money(credit.overdueCents)} em atraso há {credit.daysOverdue} dias.</p>}
+      {overCredit && <p><strong>Esta venda passa do limite de crédito do cliente.</strong></p>}
+      {overCredit && rights.includes("finance.accounts.manage") && <label><input type="checkbox" checked={overLimit} onChange={(event) => setOverLimit(event.target.checked)} />Liberar acima do limite</label>}
+    </div>}
     {rights.includes("sales.deliver") && <label><input type="checkbox" checked={deliver} onChange={(event) => setDeliver(event.target.checked)} />Entregar agora</label>}
     <p className={styles.note}>{deliver ? "A confirmação entrega a mercadoria e baixa o estoque físico." : "A confirmação reserva a mercadoria para retirada posterior."} {shouldReceive ? `Receber ${money(amountToReceive)} ${extra.length ? `em ${extra.length + 1} meios` : "pelo meio informado"}.` : "Nenhum recebimento: as cobranças ficam em aberto."} Sem emissão fiscal ou consulta externa de crédito.</p>
     <div className="form-actions"><button type="button" className="button button-secondary" onClick={onClose}>Cancelar</button><button className="button button-primary" type="submit" disabled={command.busy || scanning || Boolean(previewError) || !eligible || (shouldReceive && amountToReceive <= 0) || (shouldReceive && Boolean(extraError))}>Concluir venda</button></div>
