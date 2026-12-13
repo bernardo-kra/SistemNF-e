@@ -365,3 +365,17 @@ Testes antes do código: `server/test/finance-adjustments.test.ts` ADJ01–05 (4
 - UI: "Adicionar outro meio de pagamento" na venda; o meio 1 fica com o restante e a venda só conclui quando a soma fecha.
 
 Testes antes do código: `server/test/finance-mixed.test.ts` MIX01–03 (2 falharam; MIX03 negativo já passava porque `payments` era chave desconhecida), agora 3/3. UI MIX-UI01; rodada de tela financeira 58/58. Suíte do servidor 412/423: as mesmas 10 falhas anteriores ao trabalho e `administration.test.ts` com falha só no nível do arquivo na rodada completa, que passou 15/15 isolado.
+
+## PAY/FLOW/DRE — contas a pagar, fluxo de caixa e resultado do mês (Fase 2) — 12/12/2026
+
+**Estado: implementado e verificado localmente; não publicado.**
+
+- Migração `tenant_017`: `finance_payables`, `finance_payable_installments` e `finance_payable_payments`, todas imutáveis; `finance_movements.payable_payment_id` (sempre negativo). Categorias fixas: compra de mercadoria, aluguel, salários, impostos, contas de consumo, serviços de terceiros, marketing, tarifas e outras.
+- `payable.create {payee, category, description?, purchaseId?, installments:[{amountCents, due}]}` (1 a 60 parcelas em ordem de vencimento; direito novo `finance.payables.manage`). Com `purchaseId` a conta fica ligada à compra ("Compra 123") e a mesma compra não gera duas contas.
+- `payable.pay {installmentId, amountCents, accountId, reference?}`: pagamento parcial permitido; acima do saldo da parcela ou da conta é recusado; caixa físico exige o turno aberto da própria pessoa no dia. Leitura `finance/payables?q&status=open|overdue|paid|all`.
+- `finance/cashflow?from&to` (até 366 dias): saldo atual das contas + parcelas abertas do crediário + líquido dos cartões a receber − contas a pagar, por dia; atrasados ficam em separado e fora da previsão.
+- `finance/dre?month=AAAA-MM`: vendas e serviços (OS) do mês, custo das mercadorias, taxas de cartão (bruto − líquido das vendas não estornadas) e despesas pagas no mês por categoria. O custo vem de `costSnapshot`, gravado na venda a partir do custo do produto naquele momento e não exposto pela API de vendas; vendas anteriores a esta versão e produtos sem custo entram como "itens sem custo" (aviso na tela). É um resultado gerencial simples, não substitui a contabilidade.
+- UI: abas "Contas a pagar" (nova conta com compra vinculada preenchendo fornecedor e total, divisão em parcelas mensais ou repetição, pagamento), "Fluxo de caixa" (só dias com movimento e alerta de saldo negativo) e "Resultado do mês".
+- Não incluído: leitura automática das duplicatas (`<cobr><dup>`) do XML da compra, estorno de pagamento de conta e relatório de taxas por maquininha; ficam para a próxima etapa.
+
+Testes antes do código: `server/test/payables.test.ts` PAY01–06, FLOW01, DRE01 (8 falharam antes), agora 8/8; ajuste de fixture no PAY04 (a compra de teste precisava da decisão "new" para o item, exigida por `purchase.confirm`), sem mudar a asserção. Oráculos atualizados com justificativa: OP16 e `accounts.test.ts` passam a listar `finance.payables.manage` no dono. Regressão financeira + operações + contas + relatórios: 110/111 (ACC-02 já falhava no main). UI: `tests/finance-payables.spec.ts` PAY-UI01–02, FLOW-UI01, DRE-UI01, escritos junto com as telas (não houve rodada vermelha antes); rodada de tela financeira + usabilidade 78/79, com a falha UXR de filtros de produtos repetida no main sem as mudanças.

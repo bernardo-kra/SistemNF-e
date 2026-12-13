@@ -108,6 +108,7 @@ class Domain {
       if (!this.access.permissions.includes("products.cost.read")) delete body.costCents;
       if (this.access.permissions.includes("stock.read")) { const b = this.balance(row.id); body.stock = { physical: b.physical, reserved: b.reserved, available: b.physical - b.reserved, version: b.version }; }
     }
+    if (row.entity_type === "sale") delete body.costSnapshot;
     return { id: row.id, ...body, version: row.version, createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(), createdBy: row.created_by, updatedBy: row.updated_by };
   }
 }
@@ -253,7 +254,9 @@ async function apply(client: PoolClient, domain: Domain, type: string, data: Bod
     }
     const items = [...grouped.values()]; let amount = 0, grossCents = 0, discountCents = 0;
     for (const item of items) { amount = total(amount + item.totalCents); grossCents = total(grossCents + item.grossCents); discountCents = total(discountCents + item.discountCents); domain.move(item.productId, 0, item.quantity, "Reserva de venda"); }
-    return domain.put("sale", { number: domain.nextNumber("sale"), customerId: buyer.id, customerName: buyer.name, items, grossCents, discountCents, totalCents: amount, status: "confirmed", financeStatus: "not_integrated" });
+    // Custo unitário congelado na venda para o DRE; não sai na API (custo é dado restrito).
+    const costSnapshot = Object.fromEntries(items.map((item) => [item.productId, domain.get("product", item.productId).body.costCents ?? null]));
+    return domain.put("sale", { number: domain.nextNumber("sale"), customerId: buyer.id, customerName: buyer.name, items, grossCents, discountCents, totalCents: amount, status: "confirmed", financeStatus: "not_integrated", costSnapshot });
   }
   if (type === "sale.deliver") {
     allowedKeys(data, ["id", "version"]); const row = domain.get("sale", data.id); if (row.body.status === "delivered") return row; domain.version(row, data.version);
