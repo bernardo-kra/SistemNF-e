@@ -4,20 +4,21 @@ import { planCardReceivables, planInstallments, type AgreementTerms, type CardPl
 import { allowedKeys, inputRecord, requireUuid } from "./customers.js";
 import { ApiError, conflict, forbidden, invalidInput, notFound, unavailable } from "./errors.js";
 import type { Permission } from "./permissions.js";
+import { applyPayable, payableEntity, readPayables } from "./payables.js";
 
 type Json = Record<string, any>;
 export type FinanceAccess = { tenantId: string; actorId: string; actorName?: string; tenantName?: string; pool: Pool; permissions: Permission[] };
-export type FinanceKind = "account" | "shift" | "agreement" | "payment" | "card" | "cardFee" | "adjustment";
+export type FinanceKind = "account" | "shift" | "agreement" | "payment" | "card" | "cardFee" | "adjustment" | "payable" | "payablePayment";
 export type FinanceRecord = { entity_type: FinanceKind; id: string; body: Json; version: number; created_at: Date; updated_at: Date; created_by: string; updated_by: string };
-export const financeKinds: readonly string[] = ["account", "shift", "agreement", "payment", "card", "cardFee", "adjustment"];
-export const financeCommands: Record<string, Permission> = { "account.create": "finance.accounts.manage", "shift.open": "finance.cash.manage", "shift.close": "finance.cash.manage", "agreement.create": "finance.agreements.create", "payment.receive": "finance.receive", "card.settle": "finance.receive", "payment.reverse": "finance.reverse", "cardFee.set": "finance.accounts.manage", "cash.adjust": "finance.cash.manage", "account.transfer": "finance.accounts.manage" };
+export const financeKinds: readonly string[] = ["account", "shift", "agreement", "payment", "card", "cardFee", "adjustment", "payable", "payablePayment"];
+export const financeCommands: Record<string, Permission> = { "account.create": "finance.accounts.manage", "shift.open": "finance.cash.manage", "shift.close": "finance.cash.manage", "agreement.create": "finance.agreements.create", "payment.receive": "finance.receive", "card.settle": "finance.receive", "payment.reverse": "finance.reverse", "cardFee.set": "finance.accounts.manage", "cash.adjust": "finance.cash.manage", "account.transfer": "finance.accounts.manage", "payable.create": "finance.payables.manage", "payable.pay": "finance.payables.manage" };
 export function financeNeed(access: FinanceAccess, permission: Permission) { if (!access.permissions.includes(permission)) throw forbidden(); }
-function integer(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): number {
+export function integer(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): number {
   if (!Number.isSafeInteger(value) || (value as number) < min || (value as number) > max) throw invalidInput("Confira os valores informados.");
   return value as number;
 }
-function cents(value: unknown) { return integer(Number(value)); }
-function text(value: unknown, max = 160, empty = false): string {
+export function cents(value: unknown) { return integer(Number(value)); }
+export function text(value: unknown, max = 160, empty = false): string {
   if (typeof value !== "string" || value.includes("\u0000") || value.trim().length > max || (!empty && !value.trim())) throw invalidInput();
   return value.trim();
 }
@@ -25,16 +26,17 @@ export function financialDay(now: Date): string {
   const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
   return ["year", "month", "day"].map((key) => parts.find((part) => part.type === key)!.value).join("-");
 }
-function record(kind: FinanceKind, row: Json, body: Json, version = 1): FinanceRecord {
+export function record(kind: FinanceKind, row: Json, body: Json, version = 1): FinanceRecord {
   const at = row.created_at ?? row.opened_at ?? row.at;
   const actor = row.created_by ?? row.opened_by ?? row.actor_id;
   return { entity_type: kind, id: row.id, body, version, created_at: at, updated_at: row.closed_at ?? at, created_by: actor, updated_by: row.closed_by ?? actor };
 }
 function dto(row: FinanceRecord) { return { id: row.id, ...row.body, version: row.version, createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(), createdBy: row.created_by, updatedBy: row.updated_by }; }
-async function accountBalance(client: PoolClient, id: string) {
+export async function accountBalance(client: PoolClient, id: string) {
   return cents((await client.query("SELECT COALESCE(sum(amount_cents),0)::text AS balance FROM finance_movements WHERE account_id=$1", [id])).rows[0].balance);
 }
 export async function financeEntity(client: PoolClient, kind: string, id: string): Promise<FinanceRecord> {
+  if (kind === "payable" || kind === "payablePayment") return payableEntity(client, kind, id);
   if (kind === "card") {
     const row = (await client.query(`${cardQuery} WHERE r.id=$1`, [requireUuid(id)])).rows[0]; if (!row) throw notFound();
     return record("card", { id: row.id, created_at: row.created_at, created_by: row.created_by, closed_at: row.settled_at, closed_by: row.settled_by }, cardDto(row));
@@ -56,7 +58,7 @@ function projectFinance(kind: string, row: Json, balanceCents = 0): FinanceRecor
   const reversal = row.reversal_at ? { reason: row.reversal_reason, at: row.reversal_at.toISOString(), by: row.reversal_by, shiftId: row.reversal_shift ?? null } : null;
   return record("payment", row, { reversal, customerId: row.customer_id, accountId: row.account_id, shiftId: row.shift_id, amountCents: cents(row.amount_cents), method: row.method, reference: row.reference, at: row.at.toISOString(), actorId: row.actor_id, receipt: row.receipt, allocations: row.receipt.allocations }, reversal ? 2 : 1);
 }
-async function audit(client: PoolClient, access: FinanceAccess, row: FinanceRecord, action: string, now: Date, before: Json = {}) {
+export async function audit(client: PoolClient, access: FinanceAccess, row: FinanceRecord, action: string, now: Date, before: Json = {}) {
   const permitted = ["type", "status", "amountCents", "netCents", "grossCents", "principalCents", "accountId", "sourceType", "sourceId", "openingBalanceCents", "countedCents", "expectedCents", "differenceCents", "kind", "targetAccountId"];
   const after = Object.fromEntries(permitted.filter((key) => Object.hasOwn(row.body, key)).map((key) => [key, row.body[key]]));
   await client.query("INSERT INTO audit_events(id,tenant_id,actor_id,action,entity_type,entity_id,entity_version,at,field_names,before_values,after_values) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
@@ -177,6 +179,7 @@ export async function receivePayment(client: PoolClient, access: FinanceAccess, 
 }
 export async function applyFinance(client: PoolClient, access: FinanceAccess, now: Date, type: string, data: Json): Promise<FinanceRecord> {
   if (type === "payment.receive") return receivePayment(client, access, now, data);
+  if (type.startsWith("payable.")) return applyPayable(client, access, now, type, data);
   if (type === "payment.reverse") {
     // Estorno é um evento novo: o pagamento e o recibo ficam no histórico; as alocações deixam de contar.
     financeNeed(access, "finance.reverse"); allowedKeys(data, ["paymentId", "reason"]);
@@ -283,7 +286,19 @@ function pagination(query: Json) {
 }
 export async function readFinance(access: FinanceAccess, resource: string, raw: unknown) {
   financeNeed(access, "finance.read"); const query = inputRecord(raw);
-  allowedKeys(query, ["customerId", "accountId", "q", "status", "limit", "offset", "sourceType", "sourceId", "saleId"]); const page = pagination(query);
+  const payables = ["payables", "cashflow", "dre"].includes(resource);
+  allowedKeys(query, payables ? ["q", "status", "limit", "offset", "from", "to", "month"] : ["customerId", "accountId", "q", "status", "limit", "offset", "sourceType", "sourceId", "saleId"]); const page = pagination(query);
+  if (payables) {
+    let client: PoolClient | undefined;
+    try {
+      client = await access.pool.connect(); await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      const now = (await client.query("SELECT clock_timestamp() AS at")).rows[0].at as Date;
+      const result = await readPayables(client, resource, query, financialDay(now), page); await client.query("COMMIT"); return result;
+    } catch (error) {
+      if (client) { try { await client.query("ROLLBACK"); } catch { /* preserve error */ } }
+      if (error instanceof ApiError) throw error; throw unavailable();
+    } finally { client?.release(); }
+  }
   if (query.saleId !== undefined && resource !== "card-receivables") throw invalidInput();
   const saleId = query.saleId === undefined ? null : requireUuid(query.saleId);
   const source = paymentSource(query); if (source && resource !== "installments") throw invalidInput();
@@ -351,7 +366,7 @@ export async function readFinance(access: FinanceAccess, resource: string, raw: 
       const payments = resource === "payments", table = payments ? "finance_payments" : "finance_movements", column = payments ? "customer_id" : "account_id", value = payments ? customerId : accountId;
       const count = (await client.query(`SELECT count(*)::int AS total FROM ${table} WHERE ($1::uuid IS NULL OR ${column}=$1)`, [value])).rows[0].total;
       const rows = (await client.query(payments ? `${paymentQuery} WHERE ($1::uuid IS NULL OR p.customer_id=$1) ORDER BY p.at DESC,p.id DESC LIMIT $2 OFFSET $3` : `SELECT * FROM ${table} WHERE ($1::uuid IS NULL OR ${column}=$1) ORDER BY at DESC,id DESC LIMIT $2 OFFSET $3`, [value, page.limit, page.offset])).rows;
-      const items = rows.map((row) => payments ? dto(projectFinance("payment", row)) : { id: row.id, accountId: row.account_id, paymentId: row.payment_id, cardReceivableId: row.card_receivable_id ?? null, reversalOf: row.reversal_of ?? null, adjustmentId: row.adjustment_id ?? null, shiftId: row.shift_id, amountCents: integer(Number(row.amount_cents), -Number.MAX_SAFE_INTEGER), at: row.at.toISOString() });
+      const items = rows.map((row) => payments ? dto(projectFinance("payment", row)) : { id: row.id, accountId: row.account_id, paymentId: row.payment_id, cardReceivableId: row.card_receivable_id ?? null, reversalOf: row.reversal_of ?? null, adjustmentId: row.adjustment_id ?? null, payablePaymentId: row.payable_payment_id ?? null, shiftId: row.shift_id, amountCents: integer(Number(row.amount_cents), -Number.MAX_SAFE_INTEGER), at: row.at.toISOString() });
       result = { items, total: count, ...page };
     } else if (resource.startsWith("payments/")) result = { payment: dto(await financeEntity(client, "payment", resource.slice(9))) };
     else throw notFound();
