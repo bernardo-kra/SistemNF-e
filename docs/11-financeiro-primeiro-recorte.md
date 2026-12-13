@@ -379,3 +379,16 @@ Testes antes do código: `server/test/finance-mixed.test.ts` MIX01–03 (2 falha
 - Não incluído: leitura automática das duplicatas (`<cobr><dup>`) do XML da compra, estorno de pagamento de conta e relatório de taxas por maquininha; ficam para a próxima etapa.
 
 Testes antes do código: `server/test/payables.test.ts` PAY01–06, FLOW01, DRE01 (8 falharam antes), agora 8/8; ajuste de fixture no PAY04 (a compra de teste precisava da decisão "new" para o item, exigida por `purchase.confirm`), sem mudar a asserção. Oráculos atualizados com justificativa: OP16 e `accounts.test.ts` passam a listar `finance.payables.manage` no dono. Regressão financeira + operações + contas + relatórios: 110/111 (ACC-02 já falhava no main). UI: `tests/finance-payables.spec.ts` PAY-UI01–02, FLOW-UI01, DRE-UI01, escritos junto com as telas (não houve rodada vermelha antes); rodada de tela financeira + usabilidade 78/79, com a falha UXR de filtros de produtos repetida no main sem as mudanças.
+
+## LIM/LATE — limite de crédito, atraso em dias, carnê e lembrete (Fase 3) — 13/12/2026
+
+**Estado: implementado e verificado localmente; não publicado.**
+
+- Decisão do usuário em 13/12/2026: **não cobrar multa nem juros** no crediário. O atraso aparece apenas em dias e o saldo nunca recebe acréscimo.
+- Migração `tenant_018`: `finance_credit_limits` imutável (vale a linha mais recente do cliente; `limitCents: null` remove o limite). Comando `creditLimit.set {customerId, limitCents}` (direito `finance.accounts.manage`). Leitura `finance/credit?customerId` → em aberto, limite, disponível, vencido e dias de atraso da parcela mais antiga.
+- Ao criar o acordo (venda ou OS a prazo) conta só o que fica parcelado, não a entrada: em aberto + a prazo acima do limite → 409 `CREDIT_LIMIT`. `terms.allowOverLimit: true` libera, e só para quem tem `finance.accounts.manage` (senão 403). Na venda, a tela mostra limite, em aberto e atraso, e oferece "Liberar acima do limite" só para o gestor.
+- `agreements` e `installments` passam a trazer `daysOverdue`; `agreements` traz `customerPhone` para o lembrete.
+- UI do Crediário: coluna Atraso, botão "Carnê" (lâminas por parcela para imprimir), link "Lembrar no WhatsApp" (wa.me com mensagem pronta, a pessoa envia pelo próprio WhatsApp, sem API paga) e "Limite de" para o gestor.
+- Não incluído: renegociação de acordo (substituir parcelas abertas), que fica para a próxima etapa.
+
+Testes antes do código: `server/test/credit-limits.test.ts` LIM01–04, LATE01 (5 falharam antes), agora 5/5. Oráculo CRED01 atualizado com justificativa (a linha do crediário ganhou `daysOverdue` e `customerPhone`). Regressão financeira + operações + contas + relatórios: só ACC-02 (já falhava no main); `operations.test.ts` teve falha só no nível do arquivo na rodada conjunta e passou 21/21 isolado. UI: `tests/finance-credit.spec.ts` LATE-UI01, BOOK-UI01, LIM-UI01–02, escritos junto com as telas; LIM-UI01 usa "1500,00" porque o campo de valor do sistema não aceita separador de milhar. Rodada de tela financeira 66/66.

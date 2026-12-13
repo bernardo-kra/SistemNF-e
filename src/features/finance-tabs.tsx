@@ -34,7 +34,7 @@ function Pager({ total, offset, onOffset, noun }: { total: number; offset: numbe
 /** Crediário/fiado: cada venda ou OS combinada fica ativa até o saldo chegar a zero. */
 export function CrediarioList({ tenant, actorId, rights, onUnauthorized }: { tenant: string; actorId: string; rights: string[]; onUnauthorized: (error: unknown) => void }) {
   const [query, setQuery] = useState(""), [status, setStatus] = useState("active"), [offset, setOffset] = useState(0), [revision, setRevision] = useState(0);
-  const [receive, setReceive] = useState<FinanceRow | null>(null), [receipt, setReceipt] = useState<FinanceRow | null>(null);
+  const [receive, setReceive] = useState<FinanceRow | null>(null), [receipt, setReceipt] = useState<FinanceRow | null>(null), [booklet, setBooklet] = useState<FinanceRow | null>(null), [limit, setLimit] = useState<FinanceRow | null>(null);
   const { data, error } = usePage(tenant, `agreements?${new URLSearchParams({ q: query, status, limit: "25", offset: String(offset) })}`, revision, onUnauthorized);
   const totals = data?.items.reduce((sum, row) => ({ balance: sum.balance + row.balanceCents, overdue: sum.overdue + row.overdueCents }), { balance: 0, overdue: 0 });
   return <div>
@@ -44,9 +44,12 @@ export function CrediarioList({ tenant, actorId, rights, onUnauthorized }: { ten
       <Field label="Situação do crediário"><select aria-label="Situação do crediário" value={status} onChange={(event) => { setStatus(event.target.value); setOffset(0); }}><option value="active">Ativas</option><option value="overdue">Em atraso</option><option value="settled">Quitadas</option><option value="all">Todas</option></select></Field></div>
     {!data ? <p className={styles.empty}>Carregando crediário…</p> : <>
       {status !== "settled" && totals && data.items.length > 0 && <p><strong>Saldo nesta página: {money(totals.balance)}</strong> · Em atraso: {money(totals.overdue)}</p>}
-      <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Situação</th><th>Cliente</th><th>Origem</th><th>Total</th><th>Recebido</th><th>Saldo</th><th>Próximo vencimento</th><th>Ações</th></tr></thead><tbody>
-        {data.items.map((row) => <tr key={row.agreementId}><td>{agreementStatus[row.status]}</td><td>{row.customerName}</td><td>{row.sourceLabel}</td><td>{money(row.principalCents)}</td><td>{money(row.paidCents)}</td><td>{money(row.balanceCents)}</td><td>{brDate(row.nextDue)}</td>
-          <td><div className={op.actions}>{rights.includes("finance.receive") && row.balanceCents > 0 && <button onClick={() => setReceive(row)}>Receber {row.sourceLabel}</button>}</div></td></tr>)}
+      <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Situação</th><th>Cliente</th><th>Origem</th><th>Total</th><th>Recebido</th><th>Saldo</th><th>Próximo vencimento</th><th>Atraso</th><th>Ações</th></tr></thead><tbody>
+        {data.items.map((row) => <tr key={row.agreementId}><td>{agreementStatus[row.status]}</td><td>{row.customerName}</td><td>{row.sourceLabel}</td><td>{money(row.principalCents)}</td><td>{money(row.paidCents)}</td><td>{money(row.balanceCents)}</td><td>{brDate(row.nextDue)}</td><td>{row.daysOverdue > 0 ? `${row.daysOverdue} dias` : "—"}</td>
+          <td><div className={op.actions}>{rights.includes("finance.receive") && row.balanceCents > 0 && <button onClick={() => setReceive(row)}>Receber {row.sourceLabel}</button>}
+            <button onClick={() => setBooklet(row)}>Carnê {row.sourceLabel}</button>
+            {row.balanceCents > 0 && whatsappLink(row) && <a className="button button-secondary" href={whatsappLink(row)!} target="_blank" rel="noopener noreferrer">Lembrar {row.customerName} no WhatsApp</a>}
+            {rights.includes("finance.accounts.manage") && <button onClick={() => setLimit(row)}>Limite de {row.customerName}</button>}</div></td></tr>)}
       </tbody></table></div>
       {!data.items.length && <p className={styles.empty}>Nenhum crediário neste filtro.</p>}
       <Pager total={data.total} offset={offset} onOffset={setOffset} noun="registros" />
@@ -54,7 +57,54 @@ export function CrediarioList({ tenant, actorId, rights, onUnauthorized }: { ten
     {receive && <ReceiveEditor key={receive.agreementId} tenant={tenant} actorId={actorId} rights={rights} customer={{ customerId: receive.customerId, customerName: receive.customerName }} source={{ type: receive.sourceType, id: receive.sourceId, label: receive.sourceLabel }}
       onClose={() => setReceive(null)} onSaved={(payment) => { setReceive(null); setReceipt(payment); setRevision((value) => value + 1); }} onUnauthorized={onUnauthorized} />}
     {receipt && <ReceiptDialog payment={receipt} onClose={() => setReceipt(null)} />}
+    {booklet && <Booklet tenant={tenant} agreement={booklet} onClose={() => setBooklet(null)} onUnauthorized={onUnauthorized} />}
+    {limit && <CreditLimitDialog tenant={tenant} customer={limit} onClose={() => setLimit(null)} onSaved={() => { setLimit(null); setRevision((value) => value + 1); }} onUnauthorized={onUnauthorized} />}
   </div>;
+}
+
+/** Link wa.me com a mensagem pronta; o envio é feito pela pessoa no próprio WhatsApp (sem API paga). */
+export function whatsappLink(row: FinanceRow): string | null {
+  let digits = String(row.customerPhone ?? "").replace(/\D/g, "");
+  if (digits.length === 10 || digits.length === 11) digits = `55${digits}`;
+  if (digits.length < 12 || digits.length > 13) return null;
+  const late = row.daysOverdue > 0 ? `, que está em atraso há ${row.daysOverdue} dias` : row.nextDue ? `, com próximo vencimento em ${brDate(row.nextDue)}` : "";
+  const text = `Olá, ${row.customerName}! Passando para lembrar do saldo de ${money(row.balanceCents)} da ${row.sourceLabel}${late}. Qualquer dúvida, estou à disposição.`;
+  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
+}
+
+const escapeHtml = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
+/** Carnê: uma lâmina por parcela com vencimento e valor, para imprimir e entregar ao cliente. */
+function Booklet({ tenant, agreement, onClose, onUnauthorized }: { tenant: string; agreement: FinanceRow; onClose: () => void; onUnauthorized: (error: unknown) => void }) {
+  const { data, error } = usePage(tenant, `installments?${new URLSearchParams({ sourceType: agreement.sourceType, sourceId: agreement.sourceId, status: "all", limit: "100" })}`, 0, onUnauthorized);
+  const rows = data?.items ?? [];
+  function print() {
+    const slips = rows.map((row) => `<section><h2>${escapeHtml(agreement.sourceLabel)} · ${row.kind === "down_payment" ? "Entrada" : `Parcela ${row.number}/${row.count}`}</h2><p>Cliente: ${escapeHtml(agreement.customerName)}</p><p>Vencimento: <strong>${brDate(row.due)}</strong></p><p>Valor: <strong>${escapeHtml(money(row.amountCents))}</strong>${row.paidCents ? ` · pago ${escapeHtml(money(row.paidCents))}` : ""}</p><p>Recebido por: ____________________ Data: ___/___/______</p></section>`).join("");
+    const win = window.open("", "_blank", "width=800,height=900"); if (!win) return;
+    win.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Carnê ${escapeHtml(agreement.sourceLabel)}</title><style>body{font-family:sans-serif;margin:16px}section{border:1px dashed #555;padding:12px;margin-bottom:12px;break-inside:avoid}h2{font-size:16px;margin:0 0 8px}p{margin:4px 0}</style></head><body>${slips}</body></html>`);
+    win.document.close(); win.focus(); win.print();
+  }
+  return <Modal title={`Carnê ${agreement.sourceLabel}`} onClose={onClose} onKeyDown={financeTrap}>
+    {error && <p role="alert">{error}</p>}
+    {!data ? <p>Carregando parcelas…</p> : <><table className={styles.table} aria-label="Parcelas do carnê"><thead><tr><th>Parcela</th><th>Vencimento</th><th>Valor</th><th>Situação</th></tr></thead><tbody>
+      {rows.map((row) => <tr key={row.id}><td>{row.kind === "down_payment" ? "Entrada" : `${row.number}/${row.count}`}</td><td>{brDate(row.due)}</td><td>{money(row.amountCents)}</td><td>{row.balanceCents === 0 ? "Paga" : row.daysOverdue > 0 ? `${row.daysOverdue} dias em atraso` : "Em aberto"}</td></tr>)}
+    </tbody></table>
+    <div className="form-actions"><button type="button" className="button button-secondary" onClick={onClose}>Fechar</button><button type="button" className="button button-primary" disabled={!rows.length} onClick={print}>Imprimir carnê</button></div></>}
+  </Modal>;
+}
+
+function CreditLimitDialog({ tenant, customer, onClose, onSaved, onUnauthorized }: { tenant: string; customer: FinanceRow; onClose: () => void; onSaved: () => void; onUnauthorized: (error: unknown) => void }) {
+  const { data, error } = usePage(tenant, `credit?customerId=${customer.customerId}`, 0, onUnauthorized) as unknown as { data: FinanceRow | null; error: string };
+  const command = useFinanceCommand(tenant, onUnauthorized), [value, setValue] = useState("");
+  return <Modal title={`Limite de crédito de ${customer.customerName}`} onClose={() => { if (!command.busy) onClose(); }} onKeyDown={financeTrap}><form onSubmit={(event) => {
+    event.preventDefault(); let cents: number | null = null;
+    if (value.trim()) { try { cents = parseLiveMoney(value); } catch (failure) { command.setError(issue(failure)); return; } }
+    void command.run("creditLimit.set", { customerId: customer.customerId, limitCents: cents }, onSaved);
+  }}><fieldset className={op.form} disabled={command.busy}>{(error || command.error) && <p role="alert">{error || command.error}</p>}
+    {data && <p>Em aberto {money(data.openCents)} · limite atual {data.limitCents == null ? "sem limite" : money(data.limitCents)}{data.daysOverdue > 0 ? ` · ${data.daysOverdue} dias em atraso` : ""}</p>}
+    <Field label="Novo limite (vazio = sem limite)"><input inputMode="decimal" value={value} onChange={(event) => setValue(event.target.value)} /></Field>
+    <p className={styles.note}>Vendas e OS a prazo que passarem do limite são bloqueadas; quem gerencia as contas pode liberar na hora da venda.</p>
+    <div className="form-actions"><button type="button" className="button button-secondary" onClick={onClose}>Cancelar</button><button type="submit" className="button button-primary">Salvar limite</button></div>
+  </fieldset></form></Modal>;
 }
 
 /** Agenda da maquininha: bruto, taxa e líquido por parcela e por mês. */

@@ -8,10 +8,10 @@ import { applyPayable, payableEntity, readPayables } from "./payables.js";
 
 type Json = Record<string, any>;
 export type FinanceAccess = { tenantId: string; actorId: string; actorName?: string; tenantName?: string; pool: Pool; permissions: Permission[] };
-export type FinanceKind = "account" | "shift" | "agreement" | "payment" | "card" | "cardFee" | "adjustment" | "payable" | "payablePayment";
+export type FinanceKind = "account" | "shift" | "agreement" | "payment" | "card" | "cardFee" | "adjustment" | "payable" | "payablePayment" | "creditLimit";
 export type FinanceRecord = { entity_type: FinanceKind; id: string; body: Json; version: number; created_at: Date; updated_at: Date; created_by: string; updated_by: string };
-export const financeKinds: readonly string[] = ["account", "shift", "agreement", "payment", "card", "cardFee", "adjustment", "payable", "payablePayment"];
-export const financeCommands: Record<string, Permission> = { "account.create": "finance.accounts.manage", "shift.open": "finance.cash.manage", "shift.close": "finance.cash.manage", "agreement.create": "finance.agreements.create", "payment.receive": "finance.receive", "card.settle": "finance.receive", "payment.reverse": "finance.reverse", "cardFee.set": "finance.accounts.manage", "cash.adjust": "finance.cash.manage", "account.transfer": "finance.accounts.manage", "payable.create": "finance.payables.manage", "payable.pay": "finance.payables.manage" };
+export const financeKinds: readonly string[] = ["account", "shift", "agreement", "payment", "card", "cardFee", "adjustment", "payable", "payablePayment", "creditLimit"];
+export const financeCommands: Record<string, Permission> = { "account.create": "finance.accounts.manage", "shift.open": "finance.cash.manage", "shift.close": "finance.cash.manage", "agreement.create": "finance.agreements.create", "payment.receive": "finance.receive", "card.settle": "finance.receive", "payment.reverse": "finance.reverse", "cardFee.set": "finance.accounts.manage", "cash.adjust": "finance.cash.manage", "account.transfer": "finance.accounts.manage", "payable.create": "finance.payables.manage", "payable.pay": "finance.payables.manage", "creditLimit.set": "finance.accounts.manage" };
 export function financeNeed(access: FinanceAccess, permission: Permission) { if (!access.permissions.includes(permission)) throw forbidden(); }
 export function integer(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): number {
   if (!Number.isSafeInteger(value) || (value as number) < min || (value as number) > max) throw invalidInput("Confira os valores informados.");
@@ -37,6 +37,10 @@ export async function accountBalance(client: PoolClient, id: string) {
 }
 export async function financeEntity(client: PoolClient, kind: string, id: string): Promise<FinanceRecord> {
   if (kind === "payable" || kind === "payablePayment") return payableEntity(client, kind, id);
+  if (kind === "creditLimit") {
+    const row = (await client.query("SELECT * FROM finance_credit_limits WHERE id=$1", [requireUuid(id)])).rows[0]; if (!row) throw notFound();
+    return record("creditLimit", row, { customerId: row.customer_id, limitCents: row.limit_cents == null ? null : cents(row.limit_cents) });
+  }
   if (kind === "card") {
     const row = (await client.query(`${cardQuery} WHERE r.id=$1`, [requireUuid(id)])).rows[0]; if (!row) throw notFound();
     return record("card", { id: row.id, created_at: row.created_at, created_by: row.created_by, closed_at: row.settled_at, closed_by: row.settled_by }, cardDto(row));
@@ -64,15 +68,42 @@ export async function audit(client: PoolClient, access: FinanceAccess, row: Fina
   await client.query("INSERT INTO audit_events(id,tenant_id,actor_id,action,entity_type,entity_id,entity_version,at,field_names,before_values,after_values) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
     [randomUUID(), access.tenantId, access.actorId, action, row.entity_type, row.id, row.version, now, Object.keys(after), JSON.stringify(before), JSON.stringify(after)]);
 }
-export function agreementTerms(raw: unknown): AgreementTerms {
-  const input = inputRecord(raw); allowedKeys(input, ["downPaymentCents", "downPaymentDue", "installmentCount", "firstDue", "installmentDueDates"]);
-  return input as AgreementTerms;
+export function agreementTerms(raw: unknown): AgreementTerms & { allowOverLimit?: boolean } {
+  const input = inputRecord(raw); allowedKeys(input, ["downPaymentCents", "downPaymentDue", "installmentCount", "firstDue", "installmentDueDates", "allowOverLimit"]);
+  if (input.allowOverLimit !== undefined && typeof input.allowOverLimit !== "boolean") throw invalidInput();
+  return input as AgreementTerms & { allowOverLimit?: boolean };
+}
+const openBalanceQuery = `SELECT COALESCE(sum(i.amount_cents-COALESCE(a.paid,0)),0)::text AS open,
+  COALESCE(sum(CASE WHEN i.due<$2::date THEN i.amount_cents-COALESCE(a.paid,0) ELSE 0 END),0)::text AS overdue,
+  min(i.due) FILTER (WHERE i.due<$2::date AND i.amount_cents>COALESCE(a.paid,0))::text AS oldest
+  FROM finance_installments i JOIN finance_agreements g ON g.id=i.agreement_id
+  LEFT JOIN (SELECT installment_id,sum(amount_cents) paid FROM finance_effective_allocations GROUP BY installment_id) a ON a.installment_id=i.id WHERE g.customer_id=$1`;
+export const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86400000);
+async function currentLimit(client: PoolClient, customerId: string): Promise<number | null> {
+  const row = (await client.query("SELECT limit_cents::text FROM finance_credit_limits WHERE customer_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1", [customerId])).rows[0];
+  return row?.limit_cents == null ? null : cents(row.limit_cents);
+}
+/** Situação de crédito do cliente: em aberto, limite e atraso em dias (sem multa nem juros, decisão de 13/12/2026). */
+export async function creditStatus(client: PoolClient, customerId: string, asOf: string) {
+  const row = (await client.query(openBalanceQuery, [customerId, asOf])).rows[0], limitCents = await currentLimit(client, customerId), openCents = cents(row.open);
+  return { customerId, limitCents, openCents, availableCents: limitCents === null ? null : Math.max(0, limitCents - openCents), overdueCents: cents(row.overdue), daysOverdue: row.oldest ? daysBetween(row.oldest, asOf) : 0 };
 }
 export async function createAgreement(client: PoolClient, access: FinanceAccess, now: Date, source: { id: string; type: "sale" | "order"; number: number; customerId: string; customerName: string; amountCents: number }, rawTerms: unknown): Promise<FinanceRecord> {
   financeNeed(access, "finance.agreements.create");
-  const terms = agreementTerms(rawTerms);
+  const { allowOverLimit, ...terms } = agreementTerms(rawTerms);
   let rows;
   try { rows = planInstallments(source.amountCents, terms, financialDay(now)); } catch { throw invalidInput("Confira a entrada, parcelas e vencimentos."); }
+  // Limite de crédito: conta o que fica a prazo (parcelas), não a entrada. Liberar acima exige quem gerencia contas.
+  if (allowOverLimit) financeNeed(access, "finance.accounts.manage");
+  const financed = rows.filter((row) => row.kind === "installment").reduce((sum, row) => sum + row.amountCents, 0);
+  if (financed > 0 && !allowOverLimit) {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`credit:${source.customerId}`]);
+    const status = await creditStatus(client, source.customerId, financialDay(now));
+    if (status.limitCents !== null && status.openCents + financed > status.limitCents) {
+      const brl = (value: number) => (value / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+      throw new ApiError(409, "CREDIT_LIMIT", `O cliente passaria do limite de crédito: em aberto ${brl(status.openCents)}, a prazo nesta venda ${brl(financed)}, limite ${brl(status.limitCents)}.`);
+    }
+  }
   if ((await client.query("SELECT 1 FROM finance_agreements WHERE source_type=$1 AND source_id=$2", [source.type, source.id])).rowCount) throw conflict();
   const id = randomUUID(), label = `${source.type === "sale" ? "Venda" : "OS"} ${source.number}`;
   await client.query("INSERT INTO finance_agreements(id,source_type,source_id,source_label,customer_id,customer_name,principal_cents,created_at,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)", [id, source.type, source.id, label, source.customerId, source.customerName, source.amountCents, now, access.actorId]);
@@ -180,6 +211,15 @@ export async function receivePayment(client: PoolClient, access: FinanceAccess, 
 export async function applyFinance(client: PoolClient, access: FinanceAccess, now: Date, type: string, data: Json): Promise<FinanceRecord> {
   if (type === "payment.receive") return receivePayment(client, access, now, data);
   if (type.startsWith("payable.")) return applyPayable(client, access, now, type, data);
+  if (type === "creditLimit.set") {
+    financeNeed(access, "finance.accounts.manage"); allowedKeys(data, ["customerId", "limitCents"]);
+    const customerId = requireUuid(data.customerId); if (!Object.hasOwn(data, "limitCents")) throw invalidInput();
+    const limit = data.limitCents === null ? null : integer(data.limitCents);
+    if (!(await client.query("SELECT 1 FROM customers WHERE id=$1", [customerId])).rowCount) throw notFound();
+    const id = randomUUID();
+    await client.query("INSERT INTO finance_credit_limits(id,customer_id,limit_cents,created_at,created_by) VALUES($1,$2,$3,$4,$5)", [id, customerId, limit, now, access.actorId]);
+    const result = await financeEntity(client, "creditLimit", id); await audit(client, access, result, type, now); return result;
+  }
   if (type === "payment.reverse") {
     // Estorno é um evento novo: o pagamento e o recibo ficam no histórico; as alocações deixam de contar.
     financeNeed(access, "finance.reverse"); allowedKeys(data, ["paymentId", "reason"]);
@@ -311,7 +351,11 @@ export async function readFinance(access: FinanceAccess, resource: string, raw: 
     client = await access.pool.connect(); await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const now = (await client.query("SELECT clock_timestamp() AS at")).rows[0].at as Date, asOf = financialDay(now);
     let result: Json;
-    if (resource === "overview") {
+    if (resource === "credit") {
+      if (!customerId) throw invalidInput();
+      if (!(await client.query("SELECT 1 FROM customers WHERE id=$1", [customerId])).rowCount) throw notFound();
+      result = await creditStatus(client, customerId, asOf);
+    } else if (resource === "overview") {
       const aggregate = `WITH sums AS (SELECT g.customer_id,sum(i.amount_cents-COALESCE(a.paid,0)) AS outstanding,sum(CASE WHEN i.due<$1::date THEN i.amount_cents-COALESCE(a.paid,0) ELSE 0 END) AS overdue,sum(COALESCE(a.paid,0)) AS paid
         FROM finance_installments i JOIN finance_agreements g ON g.id=i.agreement_id LEFT JOIN (SELECT installment_id,sum(amount_cents) paid FROM finance_effective_allocations GROUP BY installment_id) a ON a.installment_id=i.id GROUP BY g.customer_id)
         SELECT c.id,c.name,s.outstanding::text,s.overdue::text,s.paid::text FROM sums s JOIN customers c ON c.id=s.customer_id WHERE strpos(lower(c.name),lower($2))>0 AND ($3::uuid IS NULL OR c.id=$3) ${status === "open" ? "AND s.outstanding>0" : status === "overdue" ? "AND s.overdue>0" : ""}`;
@@ -329,13 +373,15 @@ export async function readFinance(access: FinanceAccess, resource: string, raw: 
       if (source) { values.push(source.type, source.id); clauses += ` AND g.source_type=$${values.length - 1} AND g.source_id=$${values.length}::uuid`; }
       const count = (await client.query(`SELECT count(*)::int AS total FROM (${installmentQuery} WHERE ${clauses}) x`, values)).rows[0].total;
       const rows = (await client.query(`${installmentQuery} WHERE ${clauses} ORDER BY i.due,i.created_at,i.id LIMIT $${values.length + 1} OFFSET $${values.length + 2}`, [...values, page.limit, page.offset])).rows;
-      result = { items: rows.map(installmentDto), total: count, ...page };
+      result = { items: rows.map((row) => { const item = installmentDto(row); return { ...item, daysOverdue: item.balanceCents > 0 && item.due < asOf ? daysBetween(item.due, asOf) : 0 }; }), total: count, ...page, asOf };
     } else if (resource === "agreements") {
       // Crediário: cada venda/OS combinada fica ativa até o saldo chegar a zero.
       const base = `SELECT g.id,g.source_type,g.source_id,g.source_label,g.customer_id,g.customer_name,g.principal_cents::text,g.created_at,
           count(i.id) FILTER (WHERE i.kind='installment')::int AS installment_count,COALESCE(sum(p.paid),0)::text AS paid,
           COALESCE(sum(CASE WHEN i.due<$1::date THEN i.amount_cents-COALESCE(p.paid,0) ELSE 0 END),0)::text AS overdue,
-          min(i.due) FILTER (WHERE i.amount_cents>COALESCE(p.paid,0))::text AS next_due
+          min(i.due) FILTER (WHERE i.amount_cents>COALESCE(p.paid,0))::text AS next_due,
+          min(i.due) FILTER (WHERE i.amount_cents>COALESCE(p.paid,0) AND i.due<$1::date)::text AS oldest_overdue,
+          (SELECT c.phone FROM customers c WHERE c.id=g.customer_id) AS customer_phone
         FROM finance_agreements g JOIN finance_installments i ON i.agreement_id=g.id
         LEFT JOIN (SELECT installment_id,sum(amount_cents) AS paid FROM finance_effective_allocations GROUP BY installment_id) p ON p.installment_id=i.id
         WHERE strpos(lower(g.customer_name),lower($2))>0 AND ($3::uuid IS NULL OR g.customer_id=$3) GROUP BY g.id`;
@@ -347,6 +393,7 @@ export async function readFinance(access: FinanceAccess, resource: string, raw: 
         const principalCents = cents(row.principal_cents), paidCents = cents(row.paid), overdueCents = cents(row.overdue), balanceCents = integer(principalCents - paidCents);
         return { agreementId: row.id, sourceType: row.source_type, sourceId: row.source_id, sourceLabel: row.source_label, customerId: row.customer_id, customerName: row.customer_name,
           principalCents, paidCents, balanceCents, overdueCents, nextDue: row.next_due ?? null, installmentCount: row.installment_count,
+          daysOverdue: row.oldest_overdue ? daysBetween(row.oldest_overdue, asOf) : 0, customerPhone: row.customer_phone ?? "",
           status: balanceCents === 0 ? "settled" : overdueCents > 0 ? "overdue" : "active", createdAt: row.created_at.toISOString() };
       }), total: count, ...page, asOf };
     } else if (resource === "card-fees") {

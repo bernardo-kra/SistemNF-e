@@ -499,4 +499,12 @@ export async function migrateTenant(pool: Pool): Promise<void> {
     CREATE TRIGGER finance_payable_installments_immutable BEFORE UPDATE OR DELETE ON finance_payable_installments FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
     CREATE TRIGGER finance_payable_payments_immutable BEFORE UPDATE OR DELETE ON finance_payable_payments FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
   `, "tenant_017");
+  await migrate(pool, "tenant", `
+    CREATE TABLE finance_credit_limits (
+      id uuid PRIMARY KEY,customer_id uuid NOT NULL REFERENCES customers(id),limit_cents bigint CHECK(limit_cents>=0),
+      created_at timestamptz NOT NULL,created_by text NOT NULL
+    );
+    CREATE INDEX finance_credit_limits_customer ON finance_credit_limits(customer_id,created_at DESC);
+    CREATE TRIGGER finance_credit_limits_immutable BEFORE UPDATE OR DELETE ON finance_credit_limits FOR EACH ROW EXECUTE FUNCTION prevent_audit_changes();
+  `, "tenant_018");
 }
