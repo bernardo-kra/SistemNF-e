@@ -113,4 +113,4 @@ Definir com o responsável: política de crédito/atraso/exceções; provedor e 
 
 ## Verificação deste pacote documental
 
-Critérios definidos antes da redação: IDs únicos, rastreabilidade RN/RF/RNF, estados coerentes com fontes, links locais válidos, mapa legível e ausência de cadastros/segredos. A criação inicial foi documental; a revisão DSC posterior implementa descontos locais com testes prévios, sem alterar banco da empresa ou serviço publicado. Verificações e limites das duas etapas estão no [registro da equipe](10-equipe-de-agentes.md).
+Critérios definidos antes da redação: IDs únicos, rastreabilidade RN/RF/RNF, estados coerentes com fontes, links locais válidos, mapa legível e ausência de cadastros/segredos. A criação inicial foi documental; a revisão DSC posterior implementa descontos locais com testes prévios, sem alterar banco da empresa ou serviço publicado.

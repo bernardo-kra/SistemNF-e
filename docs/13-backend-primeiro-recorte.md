@@ -38,7 +38,7 @@ Decisão do usuário: manter Better Auth existente e usar PostgreSQL no Neon. Ne
 
 O smoke remoto usa o export e a API compilados, Chrome real e dois bancos QA adicionais no mesmo branch, sem interceptação. O primeiro ensaio passou login/reload/gravação, mas o oráculo de auditoria usava `product.created`; o contrato operacional existente registra o tipo do comando `product.create`. Corrigido apenas esse identificador, mantendo a exigência de exatamente um evento para o produto criado.
 
-**Estado:** implementação e testes do recorte Neon/host concluídos; publicação desta versão no Render e criação do gestor real são etapas explícitas, ainda não executadas. CLI global instalado conforme pedido. O primeiro `init` falhou ao configurar GitHub Copilot CLI; a repetição com `--agent codex` concluiu. Login concluído no navegador; `neon config plan`/`neon deploy` verificaram o branch e o deploy terminou com código 0, sem mudanças na política existente, recebendo cinco variáveis em `.env.local`. `setup:neon` terminou com código 0 e validou credenciais distintas para os dois bancos da aplicação.
+**Estado:** implementação e testes do recorte Neon/host concluídos; publicação desta versão no Render e criação do gestor real são etapas explícitas, ainda não executadas. CLI global instalado conforme pedido. Login concluído no navegador; `neon config plan`/`neon deploy` verificaram o branch e o deploy terminou com código 0, sem mudanças na política existente, recebendo cinco variáveis em `.env.local`. `setup:neon` terminou com código 0 e validou credenciais distintas para os dois bancos da aplicação.
 
 Verificações executadas:
 
